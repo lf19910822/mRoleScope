@@ -167,6 +167,23 @@ check_formal_networks() {
   done
 }
 
+# Docker rewrites a connection from the CVM loopback-published test port to the
+# gateway address of one of these exact bridges. Supply only those gateway
+# addresses to the debug handler while debug is explicitly enabled; this is not
+# a general container-network allowlist.
+debug_trusted_sources() {
+  local network gateway
+  local -a sources=()
+  for network in "$FORMAL_BACKEND_NETWORK" "$FORMAL_EDGE_NETWORK" "$FORMAL_AI_EDGE_NETWORK"; do
+    gateway=$(docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "$network" 2>/dev/null || true)
+    [[ "$gateway" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
+      || die "required formal Docker network has no IPv4 gateway: ${network}"
+    sources+=("$gateway")
+  done
+  local IFS=,
+  printf '%s' "${sources[*]}"
+}
+
 cleanup() {
   local exit_code=$?
   trap - EXIT
@@ -204,6 +221,13 @@ set +a
 for required_value in DATABASE_URL MROLESCOPE_INVITE_BCRYPT_HASH MROLESCOPE_SESSION_SIGNING_SECRET; do
   [[ -n "${!required_value:-}" ]] || die 'required runtime configuration is missing'
 done
+
+if [[ "${MROLESCOPE_AI_DEBUG_ENABLED:-}" == true ]]; then
+  export MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES
+  MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES=$(debug_trusted_sources)
+else
+  unset MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES
+fi
 
 export MROLESCOPE_TEST_API_IMAGE="$api_image"
 

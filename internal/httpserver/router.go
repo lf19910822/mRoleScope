@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -85,11 +86,12 @@ type AITrendDebugRunner interface {
 }
 
 type AIDebugConfig struct {
-	Enabled   bool
-	MaxEvents int
-	MaxBytes  int
-	Timeout   time.Duration
-	Langfuse  aitrend.LangfuseDebugConfig
+	Enabled        bool
+	MaxEvents      int
+	MaxBytes       int
+	Timeout        time.Duration
+	TrustedSources []netip.Addr
+	Langfuse       aitrend.LangfuseDebugConfig
 }
 
 type Router struct {

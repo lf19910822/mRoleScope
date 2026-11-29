@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -16,6 +17,37 @@ type aiTrendRunnerFunc func(context.Context, string, func(aitrend.StreamEvent) e
 
 func (function aiTrendRunnerFunc) Run(ctx context.Context, query string, emit func(aitrend.StreamEvent) error) error {
 	return function(ctx, query, emit)
+}
+
+func TestAITrendDebugAcceptsOnlyAnExactConfiguredOperatorRelay(t *testing.T) {
+	calls := 0
+	runner := aiTrendDebugRunnerFunc(func(context.Context, string, func(aitrend.StreamEvent) error, aitrend.DebugTraceSink) error {
+		calls++
+		return nil
+	})
+	router := NewWithAccessAndAIAndDebug(nil, nil, nil, runner, AIDebugConfig{
+		Enabled: true, MaxEvents: 10, MaxBytes: 4096,
+		TrustedSources: []netip.Addr{netip.MustParseAddr("172.21.0.1")},
+	}, nil)
+	for _, testCase := range []struct {
+		remote     string
+		wantStatus int
+	}{
+		{remote: "172.21.0.1:1234", wantStatus: http.StatusOK},
+		{remote: "[::ffff:172.21.0.1]:1234", wantStatus: http.StatusOK},
+		{remote: "172.21.0.2:1234", wantStatus: http.StatusNotFound},
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/internal/ai-debug", strings.NewReader(`{"query":"哪些数据库"}`))
+		request.RemoteAddr = testCase.remote
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != testCase.wantStatus {
+			t.Fatalf("remote=%s status=%d, want %d", testCase.remote, response.Code, testCase.wantStatus)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("debug runner calls = %d, want 2", calls)
+	}
 }
 
 type aiTrendDebugRunnerFunc func(context.Context, string, func(aitrend.StreamEvent) error, aitrend.DebugTraceSink) error

@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -15,7 +15,7 @@ import (
 )
 
 func (r Router) aiTrendDebug(c *gin.Context) {
-	if !r.aiDebugConfig.Enabled || r.aiDebug == nil || !isLoopbackRequest(c.Request) {
+	if !r.aiDebugConfig.Enabled || r.aiDebug == nil || !isLoopbackOrTrustedSourceRequest(c.Request, r.aiDebugConfig.TrustedSources) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
@@ -82,14 +82,29 @@ func (r Router) aiTrendDebug(c *gin.Context) {
 	_ = r.aiDebug.RunDebug(runContext, strings.TrimSpace(request.Query), func(aitrend.StreamEvent) error { return nil }, recorder)
 }
 
-func isLoopbackRequest(request *http.Request) bool {
+func isLoopbackOrTrustedSourceRequest(request *http.Request, trustedSources []netip.Addr) bool {
 	if request == nil {
 		return false
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(request.RemoteAddr))
+	addressPort, err := netip.ParseAddrPort(strings.TrimSpace(request.RemoteAddr))
 	if err != nil {
-		host = strings.TrimSpace(request.RemoteAddr)
+		address, parseErr := netip.ParseAddr(strings.TrimSpace(request.RemoteAddr))
+		if parseErr != nil {
+			return false
+		}
+		return isLoopbackOrTrustedSource(address.Unmap(), trustedSources)
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return isLoopbackOrTrustedSource(addressPort.Addr().Unmap(), trustedSources)
+}
+
+func isLoopbackOrTrustedSource(address netip.Addr, trustedSources []netip.Addr) bool {
+	if address.IsLoopback() {
+		return true
+	}
+	for _, trusted := range trustedSources {
+		if address == trusted.Unmap() {
+			return true
+		}
+	}
+	return false
 }
