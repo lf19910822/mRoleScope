@@ -36,30 +36,35 @@ func decodeCrossInsights(data []byte, records []crossStatisticsRecord) ([]crossI
 		byID[record.query.ID] = record
 	}
 	seen := make(map[string]bool)
+	insights := make([]crossInsight, 0, len(plan.Insights))
 	for _, insight := range plan.Insights {
 		record, ok := byID[insight.SubQueryID]
 		if !ok {
-			return nil, contractError(ErrorInvalidValue, "insights", "统计解释引用了未确认的结果")
+			continue
 		}
 		switch insight.Kind {
 		case "top_group":
 			if record.query.GroupBy == "" || len(record.result.Groups) == 0 || insight.OtherSubQueryID != "" {
-				return nil, contractError(ErrorInvalidCombination, "insights", "统计解释缺少对应排名")
+				continue
 			}
 		case "compare_counts":
 			if _, ok := byID[insight.OtherSubQueryID]; !ok || insight.OtherSubQueryID == insight.SubQueryID {
-				return nil, contractError(ErrorInvalidCombination, "insights", "统计解释缺少可比较的结果")
+				continue
 			}
 		default:
-			return nil, contractError(ErrorInvalidEnum, "insights", "统计解释类型无效")
+			continue
 		}
 		key := insight.Kind + ":" + insight.SubQueryID + ":" + insight.OtherSubQueryID
 		if seen[key] {
-			return nil, contractError(ErrorInvalidCombination, "insights", "统计解释重复")
+			continue
 		}
 		seen[key] = true
+		insights = append(insights, insight)
 	}
-	return plan.Insights, nil
+	// Insight selection is optional. Only a syntactically invalid envelope is a
+	// failed model response; an individual untrusted selector simply contributes
+	// no extra prose because all user-visible numbers are rendered from records.
+	return insights, nil
 }
 
 func crossInsightText(insight crossInsight, records []crossStatisticsRecord, snapshot *ServingSnapshot) (string, bool) {
@@ -120,7 +125,7 @@ func (provider *QwenIntentProvider) SelectCrossInsights(ctx context.Context, fac
 	body, err := json.Marshal(qwenTrendRequest{
 		Model: "qwen-plus", EnableThinking: false, Temperature: 0, MaxTokens: 400,
 		Messages: []qwenTrendMessage{
-			{Role: "system", Content: "根据已验证的当前岗位聚合数据选择需要解释的事实。只能返回结构化引用：top_group 引用一个有分组结果的子问题；compare_counts 引用两个子问题。不要输出数字、排名文字、自由文本或超出数据的推断。可返回空 insights。"},
+			{Role: "system", Content: "根据已验证的当前岗位聚合数据选择需要解释的事实。只能返回结构化引用：top_group 只引用一个有分组结果的子问题，且不得填写 other_sub_query_id；compare_counts 必须引用两个不同子问题。不要将结果与自身比较。不要输出数字、排名文字、自由文本或超出数据的推断。没有有效引用时返回空 insights。"},
 			{Role: "user", Content: string(facts)},
 		},
 		ResponseFormat: &qwenTrendResponseFormat{Type: "json_schema", JSONSchema: &qwenTrendJSONSchema{Name: "ai-current-cross-insights-v1", Strict: true, Schema: crossInsightSchema}},
