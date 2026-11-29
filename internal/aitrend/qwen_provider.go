@@ -318,7 +318,7 @@ func (provider *QwenIntentProvider) AnalyzeIntentTurn(ctx context.Context, query
 	}
 	hasTrendSummary := historyContainsTool(history, ToolBatchTrendSummary) || historyContainsTool(history, ToolReadTrendSummary)
 	crossRequired := crossRequiredFromContext(ctx)
-	canFinish := hasTrendSummary && (!crossRequired || historyContainsTool(history, ToolCrossStatistics)) && !historyHasModelToolFailure(history)
+	canFinish := hasTrendSummary && !historyHasModelToolFailure(history)
 	messages := []qwenTrendMessage{
 		{Role: "system", Content: IntentPromptV1()},
 		{Role: "user", Content: toolLoopUserPrompt(query, correction, history, serviceTagsFromContext(ctx), crossRequired)},
@@ -365,7 +365,7 @@ func (provider *QwenIntentProvider) AnalyzeIntentTurn(ctx context.Context, query
 	// prompt's JSON instruction. Some Qwen-compatible endpoints reject any
 	// response_format alongside assistant/tool history; DecodeIntent remains
 	// the strict local schema boundary for the final Intent.
-	if canFinish || !allowTools || (correction != nil && correction.Field != "cross_statistics" && len(history) > 0) {
+	if canFinish || !allowTools || (correction != nil && len(history) > 0) {
 		requestBody.ResponseFormat = &qwenTrendResponseFormat{
 			Type:       "json_schema",
 			JSONSchema: &qwenTrendJSONSchema{Name: AgentContractVersionV1, Strict: true, Schema: json.RawMessage(AgentSchemaV1())},
@@ -450,7 +450,7 @@ func looksLikeAgentResponse(content []byte) bool {
 }
 
 func qwenModelTools() []qwenTool {
-	descriptors := trendToolDescriptors()
+	descriptors := modelTrendToolDescriptors()
 	tools := make([]qwenTool, 0, len(descriptors))
 	for _, descriptor := range descriptors {
 		tools = append(tools, qwenTool{Type: "function", Function: qwenToolSchema{Name: string(descriptor.Name), Description: descriptor.Description, Parameters: descriptor.Parameters}})
@@ -458,7 +458,7 @@ func qwenModelTools() []qwenTool {
 	return tools
 }
 
-func toolLoopUserPrompt(query string, correction *ContractError, history []ToolConversation, serviceTags []ServiceTag, crossRequired bool) string {
+func toolLoopUserPrompt(query string, correction *ContractError, history []ToolConversation, serviceTags []ServiceTag, _ bool) string {
 	value := strings.TrimSpace(query)
 	if len(serviceTags) > 0 {
 		encoded, _ := json.Marshal(serviceTags)
@@ -466,7 +466,7 @@ func toolLoopUserPrompt(query string, correction *ContractError, history []ToolC
 	}
 	if correction != nil {
 		if correction.Field == "cross_statistics" {
-			return value + "\n\n用户要求交叉统计，尚未调用当前岗位统计工具；请先调用 query_current_job_statistics。"
+			return value + "\n\n交叉统计由应用根据已确认范围执行；不要调用或构造 query_current_job_statistics 参数。请继续完成允许的目录或趋势摘要工具调用。"
 		} else {
 			value += "\n\n修正上一版输出：字段 " + correction.Field + " 无效（" + correction.Message + "）。请只返回修正后的 JSON。"
 		}
@@ -479,9 +479,6 @@ func toolLoopUserPrompt(query string, correction *ContractError, history []ToolC
 			return value + "\n\n上一轮工具调用失败。请先根据工具返回的 error.code 和 error.field 修正参数，再重新调用合适的目录或正式值工具；不要直接返回最终 Intent，也不要把无效值改写成通配符。"
 		}
 		if historyContainsTool(history, ToolBatchTrendSummary) || historyContainsTool(history, ToolReadTrendSummary) {
-			if crossRequired && !historyContainsTool(history, ToolCrossStatistics) {
-				return value + "\n\n已收到独立趋势摘要；用户还要求交叉统计，请先调用 query_current_job_statistics 保留全部确认条件，再返回最终 Intent。"
-			}
 			return value + "\n\n已收到趋势摘要结果。现在只返回符合 Schema 的最终 Intent 对象，不要再调用工具。"
 		}
 		return value + "\n\n请根据用户问题和已有工具结果判断候选范围；技术类别目录不等于类别内候选，尚未确定时继续查询类别值或正式值。候选确定后，调用 batch_trend_summary 获取所需的每日活跃岗位数量摘要；工具调用阶段不要输出最终 Intent。"

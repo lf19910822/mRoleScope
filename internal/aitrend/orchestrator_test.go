@@ -134,6 +134,33 @@ func TestOrchestratorRecoversFromModelCorrectableToolValueError(t *testing.T) {
 	}
 }
 
+func TestOrchestratorRejectsModelCrossStatisticsBeforeHandler(t *testing.T) {
+	intent := validIntent()
+	encoded, err := json.Marshal(AgentResponse{ContractVersion: AgentContractVersionV1, ResponseModes: []ResponseMode{ResponseModeTrend}, TrendIntent: &intent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := 0
+	registry, err := NewToolRegistry([]ToolDefinition{{
+		Name: ToolCrossStatistics,
+		Handler: func(context.Context, json.RawMessage) (json.RawMessage, error) {
+			called++
+			return json.RawMessage(`{"unexpected":true}`), nil
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		{ToolCalls: []ToolCall{{ID: "model-cross", Name: ToolCrossStatistics, Params: json.RawMessage(`{"sub_queries":[]}`)}}},
+		{Intent: encoded},
+	}}
+	result, err := (Orchestrator{ToolAnalyzer: provider, Registry: registry}).RunWithInput(context.Background(), "上海 Java 岗位有多少")
+	if err != nil || called != 0 || len(result.ToolResults) != 1 || result.ToolResults[0].SafeError == nil || result.ToolResults[0].SafeError.Code != ErrorInvalidEnum {
+		t.Fatalf("application-only cross tool was executed or not rejected: result=%#v calls=%d err=%v", result, called, err)
+	}
+}
+
 func TestBatchTrendPayloadFailureAllowsUsablePartialResults(t *testing.T) {
 	payload := json.RawMessage(`[
     {"curve":{"dimension":"technology","value":"unknown"},"error":{"code":"backend_failure","message":"summary unavailable"}},

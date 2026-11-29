@@ -169,30 +169,35 @@ func includeCrossChartConditions(intent Intent, session *crossStatisticsSession,
 	return intent
 }
 
-// validateCrossDraftScope allows only independent curves supported by the
-// user's explicit conditions or the verified grouped result. It deliberately
-// refuses to guess how model-generated curve IDs map to multiple clauses.
+// validateCrossDraftScope is the final defense: every independent curve must
+// come from a user-confirmed condition or a verified grouped result. It also
+// accepts the adjacent-clause form handled by the application-side planner.
 func validateCrossDraftScope(draft Draft, session *crossStatisticsSession, snapshot *ServingSnapshot) error {
-	if session == nil || snapshot == nil || len(session.scope.clauses) != 1 || session.scope.clauses[0].uncertain {
+	if session == nil || snapshot == nil {
 		return contractError(ErrorInvalidCombination, "curves", "无法确认曲线所属的用户范围")
 	}
 	allowed := make(map[string]bool)
 	excluded := make(map[string]bool)
-	for _, mention := range session.scope.clauses[0].mentions {
-		target := allowed
-		if mention.excluded {
-			target = excluded
+	for _, clause := range session.scope.clauses {
+		if clause.statistics && clause.uncertain {
+			return contractError(ErrorInvalidCombination, "curves", "无法确认曲线所属的用户范围")
 		}
-		if mention.category {
-			options, _, ok := snapshot.categoryValues(mention.value)
-			if !ok || len(options) == 0 {
-				return contractError(ErrorUnavailableValue, "curves", "无法确认曲线的正式类别")
+		for _, mention := range clause.mentions {
+			target := allowed
+			if mention.excluded {
+				target = excluded
 			}
-			for _, option := range options {
-				target[crossScopeMentionKey(mention.dimension, option.Value, false)] = true
+			if mention.category {
+				options, _, ok := snapshot.categoryValues(mention.value)
+				if !ok || len(options) == 0 {
+					return contractError(ErrorUnavailableValue, "curves", "无法确认曲线的正式类别")
+				}
+				for _, option := range options {
+					target[crossScopeMentionKey(mention.dimension, option.Value, false)] = true
+				}
+			} else {
+				target[crossScopeMentionKey(mention.dimension, mention.value, false)] = true
 			}
-		} else {
-			target[crossScopeMentionKey(mention.dimension, mention.value, false)] = true
 		}
 	}
 	for _, record := range session.records {

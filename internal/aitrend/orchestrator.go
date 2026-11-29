@@ -258,7 +258,7 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 			}
 			exchange := ToolConversation{Calls: append([]ToolCall(nil), turn.ToolCalls...)}
 			for callIndex, call := range turn.ToolCalls {
-				contractErr := validateToolCallContract(call)
+				contractErr := validateModelToolCallContract(call)
 				eventParams := call.Params
 				if call.Name == ToolCrossStatistics || contractErr != nil {
 					eventParams = nil
@@ -378,18 +378,6 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 				result.AIAttempts = modelTurns + 1
 				return result, nil
 			}
-			correctionAttempts++
-			_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Error: safeErrorFrom(contractErr)})
-			if correctionAttempts >= MaxAIAttempts {
-				result.AIAttempts = MaxAIAttempts
-				return result, contractErr
-			}
-			result.AIAttempts = correctionAttempts + 1
-			correction = contractErr
-			continue
-		}
-		if crossRequiredFromContext(ctx) && !historyContainsTool(history, ToolCrossStatistics) && !toolBudgetExhausted {
-			contractErr := &ContractError{Code: ErrorMissingField, Field: "cross_statistics", Message: "用户要求交叉统计，请先调用当前岗位统计工具"}
 			correctionAttempts++
 			_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Error: safeErrorFrom(contractErr)})
 			if correctionAttempts >= MaxAIAttempts {

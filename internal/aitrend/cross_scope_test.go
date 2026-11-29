@@ -286,6 +286,38 @@ func TestCrossScopeUsesTheUsersRequestedRankingLength(t *testing.T) {
 	}
 }
 
+func TestCrossScopeInheritsAdjacentMainSecondaryFamilyRanking(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	question := "目前正式岗位中，上海的 Java 岗位有多少个？按主、副岗位族合并统计，数量最多的前 8 个岗位族分别是什么？同时绘制上海、Java 和排名前 3 个岗位族的趋势图。"
+	scope := buildCrossScopeEvidence(question, snapshot)
+	if len(scope.clauses) != 3 {
+		t.Fatalf("clauses = %#v", scope.clauses)
+	}
+	if !scope.clauses[1].statistics || scope.clauses[1].groupBy != DimensionJobFamily || len(scope.clauses[1].mentions) != 2 {
+		t.Fatalf("family ranking did not inherit adjacent filters: %#v", scope.clauses[1])
+	}
+	if scope.clauses[2].statistics {
+		t.Fatalf("chart instruction was incorrectly treated as another statistics query: %#v", scope.clauses[2])
+	}
+	plan, err := buildApplicationCrossPlan(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.statistics.SubQueries) != 2 {
+		t.Fatalf("statistics subqueries = %#v", plan.statistics.SubQueries)
+	}
+	ranking := plan.statistics.SubQueries[1]
+	if ranking.GroupBy != DimensionJobFamily || ranking.IncludeSecondary != nil || ranking.RankingLimit == nil || *ranking.RankingLimit != 8 {
+		t.Fatalf("main/secondary family ranking plan = %#v", ranking)
+	}
+	if len(ranking.Conditions) != 2 || ranking.Conditions[0].Dimension != DimensionTechnology || ranking.Conditions[0].Values[0] != "java" || ranking.Conditions[1].Dimension != DimensionLocation || ranking.Conditions[1].Values[0] != "上海" {
+		t.Fatalf("ranking lost inherited formal conditions: %#v", ranking.Conditions)
+	}
+	if !plan.chart.groupRequested || plan.chart.groupBy != DimensionJobFamily || plan.chart.rankingLimit != 3 {
+		t.Fatalf("chart instruction = %#v", plan.chart)
+	}
+}
+
 func TestCrossScopeSeparatesCommaDelimitedSubQuestions(t *testing.T) {
 	snapshot := crossTestSnapshot()
 	scope := buildCrossScopeEvidence("上海 Java 岗位数，北京 Python 岗位数", snapshot)
