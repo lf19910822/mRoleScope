@@ -76,7 +76,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddress,
-		Handler:           httpserver.NewWithAccessAndAIAndDebug(pool, accessService, trendRunner, debugRunner, httpserver.AIDebugConfig{Enabled: cfg.AIDebugEnabled, MaxEvents: cfg.AIDebugMaxEvents, MaxBytes: cfg.AIDebugMaxBytes, Timeout: cfg.AIDebugTimeout, Langfuse: debugLangfuse}, repository),
+		Handler:           httpserver.NewWithAccessAndAIAndDebug(pool, accessService, trendRunner, debugRunner, httpserver.AIDebugConfig{Enabled: cfg.AIDebugEnabled, MaxEvents: cfg.AIDebugMaxEvents, MaxBytes: cfg.AIDebugMaxBytes, Timeout: cfg.AIDebugTimeout, TrustedSources: cfg.AIDebugTrustedSources, Langfuse: debugLangfuse}, repository),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {

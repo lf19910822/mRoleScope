@@ -24,7 +24,7 @@ die() {
 
 mkdir -p "$temporary_dir/bin" "$temporary_dir/releases"
 printf '%s\n' 'services: {}' >"$temporary_dir/compose.yaml"
-printf 'DATABASE_URL=postgres://test:test@postgres/test\nMROLESCOPE_INVITE_BCRYPT_HASH='"'"'\$2b\$05\$lU6JnhJzxffWpA4E/ips0uEq2FHVSvClisOk.iZC5QrLSaeIYb3BW'"'"'\nMROLESCOPE_SESSION_SIGNING_SECRET='"'"'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"'"'\n' >"$temporary_dir/runtime.env"
+printf 'DATABASE_URL=postgres://test:test@postgres/test\nMROLESCOPE_INVITE_BCRYPT_HASH='"'"'\$2b\$05\$lU6JnhJzxffWpA4E/ips0uEq2FHVSvClisOk.iZC5QrLSaeIYb3BW'"'"'\nMROLESCOPE_SESSION_SIGNING_SECRET='"'"'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"'"'\nMROLESCOPE_AI_DEBUG_ENABLED=true\n' >"$temporary_dir/runtime.env"
 printf 'DOCKERHUB_NAMESPACE=%s\n' "$namespace" >"$temporary_dir/deploy.conf"
 chmod 0644 "$temporary_dir/compose.yaml" "$temporary_dir/deploy.conf"
 chmod 0600 "$temporary_dir/runtime.env"
@@ -36,6 +36,14 @@ set -euo pipefail
 case "\$1" in
   network)
     [[ "\$2" == inspect ]] || exit 1
+    if [[ " \$* " == *' --format '* ]]; then
+      case "\${!#}" in
+        mrolescope-remote-development_backend) printf '%s\n' '172.19.0.1' ;;
+        mrolescope-remote-development_edge) printf '%s\n' '172.20.0.1' ;;
+        mrolescope-remote-development_ai-edge) printf '%s\n' '172.21.0.1' ;;
+        *) exit 1 ;;
+      esac
+    fi
     ;;
   compose)
     printf 'compose %s\n' "\$*" >>"\${MROLESCOPE_TEST_DOCKER_LOG}"
@@ -45,6 +53,7 @@ case "\$1" in
     fi
     if [[ " \$* " == *' up '* ]]; then
       printf '%s\n' "\${MROLESCOPE_TEST_API_IMAGE:-}" >>"\${MROLESCOPE_TEST_DOCKER_LOG}"
+      printf 'debug-trusted-sources=%s\n' "\${MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES:-}" >>"\${MROLESCOPE_TEST_DOCKER_LOG}"
     fi
     if [[ " \$* " == *' ps -q api-test '* ]]; then
       printf '%s\n' api-test-container
@@ -102,6 +111,8 @@ export MROLESCOPE_TEST_DOCKER_LOG="$temporary_dir/docker.log"
 run_helper "$api_image" >/dev/null
 grep -Fqx "api_image=${api_image}" "$temporary_dir/releases/current.env" \
   || die 'successful test API release did not record its API digest'
+grep -Fqx 'debug-trusted-sources=172.19.0.1,172.20.0.1,172.21.0.1' "$MROLESCOPE_TEST_DOCKER_LOG" \
+  || die 'test helper did not pass only exact Docker gateway addresses to debug mode'
 if grep -Eq 'compose .* (postgres|migrate|worker|web-edge| api($| ))' "$MROLESCOPE_TEST_DOCKER_LOG"; then
   die 'test helper operated a formal service'
 fi

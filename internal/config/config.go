@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -15,29 +16,30 @@ import (
 // Config holds settings supplied by the process environment. Secrets are never
 // committed and configuration files are deliberately not loaded implicitly.
 type Config struct {
-	Environment          string
-	HTTPAddress          string
-	DatabaseURL          string
-	TrendAIAPIKey        string
-	TrendAIWorkspaceID   string
-	AIDebugEnabled       bool
-	AIDebugMaxEvents     int
-	AIDebugMaxBytes      int
-	AIDebugTimeout       time.Duration
-	LangfuseBaseURL      string
-	LangfuseProjectID    string
-	LangfusePublicKey    string
-	LangfuseSecretKey    string
-	InviteBcryptHash     string
-	SessionSigningSecret string
-	CollectorPython      string
-	CollectorScript      string
-	CollectorTimeout     time.Duration
-	ArchiveLocalDir      string
-	COS                  COSConfig
-	SyncRetryDelays      []time.Duration
-	SyncTempRoot         string
-	SyncTimeout          time.Duration
+	Environment           string
+	HTTPAddress           string
+	DatabaseURL           string
+	TrendAIAPIKey         string
+	TrendAIWorkspaceID    string
+	AIDebugEnabled        bool
+	AIDebugMaxEvents      int
+	AIDebugMaxBytes       int
+	AIDebugTimeout        time.Duration
+	AIDebugTrustedSources []netip.Addr
+	LangfuseBaseURL       string
+	LangfuseProjectID     string
+	LangfusePublicKey     string
+	LangfuseSecretKey     string
+	InviteBcryptHash      string
+	SessionSigningSecret  string
+	CollectorPython       string
+	CollectorScript       string
+	CollectorTimeout      time.Duration
+	ArchiveLocalDir       string
+	COS                   COSConfig
+	SyncRetryDelays       []time.Duration
+	SyncTempRoot          string
+	SyncTimeout           time.Duration
 }
 
 // COSConfig contains only runtime-supplied values. It is deliberately not
@@ -56,6 +58,7 @@ var bucketPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 var sessionSecretPattern = regexp.MustCompile(`^[0-9a-fA-F]+$`)
 
 const maxSyncTimeout = 45 * time.Minute
+const maxAIDebugTrustedSources = 8
 
 func Load() (Config, error) {
 	timeout, err := durationFromEnv("COLLECTOR_TIMEOUT", 15*time.Minute)
@@ -111,6 +114,11 @@ func Load() (Config, error) {
 	if cfg.AIDebugEnabled && strings.EqualFold(cfg.Environment, "production") {
 		return Config{}, fmt.Errorf("MROLESCOPE_AI_DEBUG_ENABLED cannot be enabled in production")
 	}
+	trustedSources, err := aiDebugTrustedSourcesFromEnv("MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES")
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AIDebugTrustedSources = trustedSources
 	if value := os.Getenv("MROLESCOPE_AI_DEBUG_MAX_EVENTS"); value != "" {
 		parsed, parseErr := strconv.Atoi(value)
 		if parseErr != nil || parsed < 1 || parsed > 2048 {
@@ -134,6 +142,36 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
 	}
 	return cfg, nil
+}
+
+// aiDebugTrustedSourcesFromEnv parses a deliberately small exact-address
+// allowlist for a controlled operator relay. It is not a CIDR allowlist: a
+// Docker bridge gateway is the only non-loopback source the debug handler may
+// trust while an otherwise loopback-only host port forwards into a container.
+func aiDebugTrustedSourcesFromEnv(key string) ([]netip.Addr, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil, nil
+	}
+	values := strings.Split(raw, ",")
+	if len(values) > maxAIDebugTrustedSources {
+		return nil, fmt.Errorf("%s must contain at most %d exact IP addresses", key, maxAIDebugTrustedSources)
+	}
+	sources := make([]netip.Addr, 0, len(values))
+	seen := make(map[netip.Addr]struct{}, len(values))
+	for _, value := range values {
+		address, parseErr := netip.ParseAddr(strings.TrimSpace(value))
+		if parseErr != nil || !address.IsValid() || address.IsUnspecified() || address.IsMulticast() {
+			return nil, fmt.Errorf("%s must contain only exact unicast IP addresses", key)
+		}
+		address = address.Unmap()
+		if _, duplicate := seen[address]; duplicate {
+			return nil, fmt.Errorf("%s must not contain duplicate IP addresses", key)
+		}
+		seen[address] = struct{}{}
+		sources = append(sources, address)
+	}
+	return sources, nil
 }
 
 func boolFromEnv(key string, fallback bool) (bool, error) {

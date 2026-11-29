@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -9,6 +10,36 @@ func TestDurationFromEnvRejectsNonPositiveDuration(t *testing.T) {
 	t.Setenv("COLLECTOR_TIMEOUT", "0s")
 	if _, err := durationFromEnv("COLLECTOR_TIMEOUT", 1); err == nil {
 		t.Fatal("expected a validation error")
+	}
+}
+
+func TestLoadReadsExactAIDebugTrustedSources(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES", "172.21.0.1, ::ffff:172.20.0.1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []netip.Addr{netip.MustParseAddr("172.21.0.1"), netip.MustParseAddr("172.20.0.1")}
+	if len(cfg.AIDebugTrustedSources) != len(want) {
+		t.Fatalf("trusted source count = %d, want %d", len(cfg.AIDebugTrustedSources), len(want))
+	}
+	for index, address := range want {
+		if cfg.AIDebugTrustedSources[index] != address {
+			t.Fatalf("trusted source %d = %s, want %s", index, cfg.AIDebugTrustedSources[index], address)
+		}
+	}
+}
+
+func TestLoadRejectsUnsafeAIDebugTrustedSources(t *testing.T) {
+	for _, value := range []string{"172.21.0.0/16", "0.0.0.0", "172.21.0.1,172.21.0.1"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("DATABASE_URL", "postgres://example")
+			t.Setenv("MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES", value)
+			if _, err := Load(); err == nil {
+				t.Fatal("unsafe trusted source configuration was accepted")
+			}
+		})
 	}
 }
 

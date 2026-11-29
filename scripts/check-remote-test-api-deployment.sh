@@ -30,6 +30,8 @@ grep -Fqx '      APP_ENV: remote-test-api' <<<"$service_block" \
   || die 'test API must identify itself as remote-test-api'
 grep -Fqx '      - "127.0.0.1:18080:8080"' <<<"$service_block" \
   || die 'test API must bind only the fixed loopback port'
+grep -Fqx '      MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES: ${MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES:-}' <<<"$service_block" \
+  || die 'test API must receive its debug relay sources only through the controlled helper'
 grep -Fqx '    networks: [formal-backend, formal-edge, formal-ai-edge]' <<<"$service_block" \
   || die 'test API must join only the formal data and egress networks'
 grep -Fqx '    read_only: true' <<<"$service_block" \
@@ -65,6 +67,8 @@ grep -Fq 'compose up -d --no-deps api-test' "$helper" \
   || die 'test helper must start only the test API service'
 grep -Fq "[[ \"\$binding\" == '127.0.0.1:18080' ]]" "$helper" \
   || die 'test helper must verify the running test API loopback binding'
+grep -Fq 'MROLESCOPE_AI_DEBUG_TRUSTED_SOURCES=$(debug_trusted_sources)' "$helper" \
+  || die 'test helper must derive exact debug relay sources from the formal Docker bridges'
 grep -Fq 'compose stop api-test >/dev/null 2>&1 || true' "$helper" \
   || die 'test helper must stop only an unverified test API service'
 if grep -Eq 'compose .*(postgres|migrate|worker|web-edge| api($| ))' "$helper"; then

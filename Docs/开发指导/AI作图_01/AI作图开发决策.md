@@ -2487,4 +2487,5 @@ AI 生成 MySQL、Redis 草稿后，用户又输入：
 
 - CVM 候选验证使用一个独立测试 API 容器，不创建第二套数据库；它复用正式数据库连接，但不运行 migration、PostgreSQL、worker 或 Web Edge，也不替换正式 API。
 - 测试 API 仅监听 `127.0.0.1:18080`，通过 SSH 隧道和本地 Vite 代理访问；不得对公网暴露该端口。
+- 测试 API 的 AI Debug 仍只经该回环端口开放；Docker 转发造成的网关来源只允许由受控 helper 自动注入的三个精确桥接网关 IP，不放宽为整个容器网段。
 - 测试 API 必须来自已合入 `main` 的最新 API 镜像。正式环境仍只由正式发布流程变更。
