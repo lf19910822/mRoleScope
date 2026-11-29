@@ -106,6 +106,87 @@ func TestCrossRunnerBuildsApplicationPlanForAdjacentFamilyRanking(t *testing.T) 
 	}
 }
 
+// A confirmed technology category is a set of formal values, not a request to
+// choose one arbitrary representative. The independent chart remains
+// single-dimension, but it must include every category value that fits within
+// the ordinary curve limit.
+func TestCrossRunnerExpandsVerifiedTechnologyCategoryIntoCurves(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{Total: 3}}}
+	provider := &crossRunnerMustNotPlanProvider{}
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var draft *Draft
+	if err := runner.Run(context.Background(), "游戏引擎的后端岗位有多少", func(event StreamEvent) error {
+		if event.Type == StreamEventDraft {
+			draft = event.Draft
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if provider.calls != 0 {
+		t.Fatalf("cross request delegated to model %d times", provider.calls)
+	}
+	if len(reader.queries) != 1 {
+		t.Fatalf("statistics query count = %d, want one: %#v", len(reader.queries), reader.queries)
+	}
+	if draft == nil {
+		t.Fatal("expected a validated draft")
+	}
+	curves := make(map[string]bool, len(draft.Curves))
+	for _, curve := range draft.Curves {
+		curves[string(curve.Condition.Dimension)+":"+curve.Condition.Value] = true
+	}
+	for _, key := range []string{"technology:unity", "technology:unreal", "job_family:backend"} {
+		if !curves[key] {
+			t.Fatalf("missing category or direct-condition curve %q: %#v", key, draft.Curves)
+		}
+	}
+}
+
+// Excluding a formal value from a cross-statistics condition must also exclude
+// it from the independent category curves. Otherwise the final guard correctly
+// blocks the whole draft, even though the statistics result itself is valid.
+func TestCrossRunnerRetainsCategoryExclusionsInIndependentCurves(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{Total: 1}}}
+	provider := &crossRunnerMustNotPlanProvider{}
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var draft *Draft
+	if err := runner.Run(context.Background(), "游戏引擎的后端岗位排除 Unity 有多少", func(event StreamEvent) error {
+		if event.Type == StreamEventDraft {
+			draft = event.Draft
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if provider.calls != 0 {
+		t.Fatalf("cross request delegated to model %d times", provider.calls)
+	}
+	if draft == nil {
+		t.Fatal("valid exclusion should still produce a draft")
+	}
+	curves := make(map[string]bool, len(draft.Curves))
+	for _, curve := range draft.Curves {
+		curves[string(curve.Condition.Dimension)+":"+curve.Condition.Value] = true
+	}
+	for _, key := range []string{"technology:unreal", "job_family:backend"} {
+		if !curves[key] {
+			t.Fatalf("missing retained curve %q: %#v", key, draft.Curves)
+		}
+	}
+	if curves["technology:unity"] {
+		t.Fatalf("excluded Unity leaked into independent curves: %#v", draft.Curves)
+	}
+}
+
 func TestCrossRunnerStatisticsFailureBlocksDraft(t *testing.T) {
 	snapshot := crossTestSnapshot()
 	reader := &fakeCrossBatchReader{err: errors.New("synthetic database failure")}

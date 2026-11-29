@@ -2,7 +2,6 @@ package jobsync
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,19 +13,19 @@ import (
 	"mrolescope/internal/jdserving"
 )
 
-type crossFixtureProvider struct{ turns []aitrend.IntentToolTurn }
+// crossFixtureProvider proves that the database-backed cross path is planned
+// by the application. If the runner falls back to a model turn, this fixture
+// fails instead of accidentally exercising the retired model-owned protocol.
+type crossFixtureProvider struct{ calls int }
 
 func (provider *crossFixtureProvider) AnalyzeIntent(context.Context, string, *aitrend.ContractError) ([]byte, error) {
-	return nil, errors.New("fixture uses tool turns")
+	provider.calls++
+	return nil, errors.New("cross request must not ask the model to plan")
 }
 
 func (provider *crossFixtureProvider) AnalyzeIntentTurn(context.Context, string, *aitrend.ContractError, []aitrend.ToolConversation, bool) (aitrend.IntentToolTurn, error) {
-	if len(provider.turns) == 0 {
-		return aitrend.IntentToolTurn{}, errors.New("fixture has no remaining model turns")
-	}
-	turn := provider.turns[0]
-	provider.turns = provider.turns[1:]
-	return turn, nil
+	provider.calls++
+	return aitrend.IntentToolTurn{}, errors.New("cross request must not ask the model to plan")
 }
 
 type crossFixtureTrendReader struct{}
@@ -377,7 +376,7 @@ func TestCrossStatisticsDoesNotCombineRecordsOrBypassExclusions(t *testing.T) {
 	}
 }
 
-func TestCrossStatisticsOfflineProviderEndToEnd(t *testing.T) {
+func TestCrossStatisticsApplicationPlannerEndToEnd(t *testing.T) {
 	repository := newIntegrationRepository(t)
 	ctx := context.Background()
 	scope, err := repository.EnsureScope(ctx, MihoyoTechnicalScope())
@@ -429,63 +428,23 @@ func TestCrossStatisticsOfflineProviderEndToEnd(t *testing.T) {
 	if _, err := serving.ReconcilePublishedInventory(ctx); err != nil {
 		t.Fatal(err)
 	}
-	category := `{"dimension":"technology","operator":"any","categories":["game-engines"]}`
-	backend := `{"dimension":"job_family","operator":"any","values":["backend"]}`
-	unity := `{"dimension":"technology","operator":"any","values":["unity"]}`
-	unreal := `{"dimension":"technology","operator":"any","values":["unreal"]}`
-	var twoAmbiguous aitrend.CrossStatisticsPlan
-	locations := []aitrend.CrossConditionGroup{
-		{Dimension: aitrend.DimensionLocation, Operator: aitrend.CrossAny, Values: []string{"上海"}},
-		{Dimension: aitrend.DimensionLocation, Operator: aitrend.CrossAny, Values: []string{"北京"}},
-		{Dimension: aitrend.DimensionLocation, Operator: aitrend.CrossAny, Values: []string{"上海", "北京"}},
-		{Dimension: aitrend.DimensionLocation, Operator: aitrend.CrossAll, Values: []string{"上海", "北京"}},
-	}
-	technologies := []aitrend.CrossConditionGroup{
-		{Dimension: aitrend.DimensionTechnology, Operator: aitrend.CrossAny, Values: []string{"java"}},
-		{Dimension: aitrend.DimensionTechnology, Operator: aitrend.CrossAny, Values: []string{"python"}},
-		{Dimension: aitrend.DimensionTechnology, Operator: aitrend.CrossAny, Values: []string{"java", "python"}},
-		{Dimension: aitrend.DimensionTechnology, Operator: aitrend.CrossAll, Values: []string{"java", "python"}},
-	}
-	for locationIndex, location := range locations {
-		for technologyIndex, technology := range technologies {
-			twoAmbiguous.SubQueries = append(twoAmbiguous.SubQueries, aitrend.CrossStatisticsQuery{
-				ID: fmt.Sprintf("q%d-%d", locationIndex, technologyIndex), Time: aitrend.CrossTimeCurrent,
-				Conditions: []aitrend.CrossConditionGroup{location, technology},
-			})
-		}
-	}
-	ambiguousPayload, err := json.Marshal(twoAmbiguous)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, test := range []struct {
-		name, question, params string
-		want                   []string
-		curves                 []string
+		name, question string
+		want           []string
+		curves         []string
 	}{
-		{"shanghai java", "上海 Java 岗位有多少", `{"sub_queries":[{"id":"q","time":"current","conditions":[{"dimension":"location","operator":"any","values":["上海"]},{"dimension":"technology","operator":"any","values":["java"]}]}]}`, []string{"地点（上海）且技术关键词（Java）：2 个岗位", "不表示交集或并集"}, []string{"上海", "java"}},
-		{"multiple dimension unions", "上海或北京的 Java 或 Python 岗位有多少", `{"sub_queries":[{"id":"q","time":"current","conditions":[{"dimension":"location","operator":"any","values":["上海","北京"]},{"dimension":"technology","operator":"any","values":["java","python"]}]}]}`, []string{"地点（上海或北京）且技术关键词（Java或Python）：4 个岗位"}, []string{"上海", "北京", "java", "python"}},
-		{"mixed same dimension groups", "上海的（Java 或 Python）且 Go 岗位有多少", `{"sub_queries":[{"id":"q","time":"current","conditions":[{"dimension":"location","operator":"any","values":["上海"]},{"dimension":"technology","operator":"any","values":["java","python"]},{"dimension":"technology","operator":"any","values":["go"]}]}]}`, []string{"地点（上海）且技术关键词（Java或Python）且技术关键词（Go）：1 个岗位"}, []string{"上海", "java", "python", "go"}},
-		{"union of intersection", "（Java 且 Python）或 Go 岗位有多少", `{"sub_queries":[{"id":"q","time":"current","conditions":[{"dimension":"technology","operator":"any","values":["java","go"]},{"dimension":"technology","operator":"any","values":["python","go"]}]}]}`, []string{"技术关键词（Java或Go）且技术关键词（Python或Go）：2 个岗位"}, []string{"java", "python", "go"}},
-		{"two ambiguous dimensions", "上海和北京的 Java 和 Python 岗位有多少", string(ambiguousPayload), []string{"地点（上海或北京）且技术关键词（Java或Python）：4 个岗位", "地点（上海且北京）且技术关键词（Java且Python）：0 个岗位"}, []string{"上海", "北京", "java", "python"}},
-		{"engine backend", "游戏引擎的后端岗位有多少", `{"sub_queries":[{"id":"q","time":"current","conditions":[` + category + `,` + backend + `]}]}`, []string{"技术关键词（游戏引擎）且岗位族（后端）：3 个岗位"}, []string{"unity", "unreal", "backend"}},
-		{"family ranking within engines", "游戏引擎相关岗位中哪些岗位族最多", `{"sub_queries":[{"id":"q","time":"current","group_by":"job_family","conditions":[` + category + `]}]}`, []string{"技术关键词（游戏引擎）：4 个岗位", "后端：3 个"}, []string{"unity", "unreal"}},
-		{"ambiguous conjunction", "Unity 和 Unreal 的后端岗位有多少", `{"sub_queries":[{"id":"a","time":"current","conditions":[` + unity + `,` + backend + `]},{"id":"b","time":"current","conditions":[` + unreal + `,` + backend + `]},{"id":"u","time":"current","conditions":[{"dimension":"technology","operator":"any","values":["unity","unreal"]},` + backend + `]},{"id":"i","time":"current","conditions":[{"dimension":"technology","operator":"all","values":["unity","unreal"]},` + backend + `]}]}`, []string{"技术关键词（Unity）且岗位族（后端）：2", "技术关键词（Unreal）且岗位族（后端）：2", "技术关键词（Unity或Unreal）且岗位族（后端）：3", "技术关键词（Unity且Unreal）且岗位族（后端）：1"}, []string{"unity", "unreal", "backend"}},
-		{"explicit exclusion", "游戏引擎的后端岗位排除 Unity 有多少", `{"sub_queries":[{"id":"q","time":"current","conditions":[` + category + `,` + backend + `],"exclusions":[` + unity + `]}]}`, []string{"排除技术关键词（Unity）：1 个岗位"}, []string{"unreal", "backend"}},
+		{"shanghai java", "上海 Java 岗位有多少", []string{"技术关键词（Java）且地点（上海）：2 个岗位", "不表示交集或并集"}, []string{"上海", "java"}},
+		{"multiple dimension unions", "上海或北京的 Java 或 Python 岗位有多少", []string{"技术关键词（Java或Python）且地点（上海或北京）：4 个岗位"}, []string{"上海", "北京", "java", "python"}},
+		{"mixed same dimension groups", "上海的（Java 或 Python）且 Go 岗位有多少", []string{"技术关键词（Java或Python）且技术关键词（Go）且地点（上海）：1 个岗位"}, []string{"上海", "java", "python", "go"}},
+		{"union of intersection", "（Java 且 Python）或 Go 岗位有多少", []string{"技术关键词（Go或Java）且技术关键词（Go或Python）：2 个岗位"}, []string{"java", "python", "go"}},
+		{"two ambiguous dimensions", "上海和北京的 Java 和 Python 岗位有多少", []string{"技术关键词（Java或Python）且地点（上海或北京）：4 个岗位", "技术关键词（Java）且技术关键词（Python）且地点（上海）且地点（北京）：0 个岗位"}, []string{"上海", "北京", "java", "python"}},
+		{"engine backend", "游戏引擎的后端岗位有多少", []string{"技术关键词（游戏引擎）且岗位族（后端）：3 个岗位"}, []string{"unity", "unreal", "backend"}},
+		{"family ranking within engines", "游戏引擎相关岗位中哪些岗位族最多", []string{"技术关键词（游戏引擎）：4 个岗位", "后端：3 个"}, []string{"unity", "unreal"}},
+		{"ambiguous conjunction", "Unity 和 Unreal 的后端岗位有多少", []string{"技术关键词（Unity）且岗位族（后端）：2", "技术关键词（Unreal）且岗位族（后端）：2", "技术关键词（Unity或Unreal）且岗位族（后端）：3", "技术关键词（Unity）且技术关键词（Unreal）且岗位族（后端）：1"}, []string{"unity", "unreal", "backend"}},
+		{"explicit exclusion", "游戏引擎的后端岗位排除 Unity 有多少", []string{"排除技术关键词（Unity）：1 个岗位"}, []string{"unreal", "backend"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			chartValue := "unity"
-			if test.name == "shanghai java" || test.name == "multiple dimension unions" || test.name == "mixed same dimension groups" || test.name == "union of intersection" || test.name == "two ambiguous dimensions" {
-				chartValue = "java"
-			} else if test.name == "explicit exclusion" {
-				chartValue = "unreal"
-			}
-			summary := aitrend.ToolCall{ID: "summary", Name: aitrend.ToolBatchTrendSummary, Params: json.RawMessage(fmt.Sprintf(`[{"dimension":"technology","value":%q,"range":"month"}]`, chartValue))}
-			intent := json.RawMessage(fmt.Sprintf(`{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"chart","dimension":"technology","expressions":[%q],"ranking":{"metric":"period_end_active_jobs","order":"desc","limit":1}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}`, chartValue))
-			provider := &crossFixtureProvider{turns: []aitrend.IntentToolTurn{
-				{ToolCalls: []aitrend.ToolCall{{ID: "cross", Name: aitrend.ToolCrossStatistics, Params: json.RawMessage(test.params)}}},
-				{ToolCalls: []aitrend.ToolCall{summary}}, {Intent: intent},
-			}}
+			provider := &crossFixtureProvider{}
 			runner, err := aitrend.NewTrendRunner(provider, serving, crossFixtureTrendReader{}, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -502,6 +461,9 @@ func TestCrossStatisticsOfflineProviderEndToEnd(t *testing.T) {
 				return nil
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if provider.calls != 0 {
+				t.Fatalf("cross request delegated to model %d times", provider.calls)
 			}
 			for _, expected := range test.want {
 				if !strings.Contains(strings.ToLower(reply.String()), strings.ToLower(expected)) {
