@@ -8,7 +8,10 @@ import (
 	"unicode"
 )
 
-var crossExplicitRankingCount = regexp.MustCompile(`(?i)(?:前|top\s*)([0-9]{1,6})`)
+// A Chinese ranking phrase commonly has a space between "前" and the number
+// (for example, "前 8"). Treat it the same as "前8" before the application
+// turns it into a bounded, formal statistics request.
+var crossExplicitRankingCount = regexp.MustCompile(`(?i)(?:前\s*|top\s*)([0-9]{1,6})`)
 var crossChineseRankingCount = regexp.MustCompile(`前([一二两三四五六七八九十百]{1,5})`)
 var crossDisplayRankingCount = regexp.MustCompile(`(?:展示|显示|列出|给出|提供)\s*([0-9]{1,6})\s*(?:个|项|名|条)`)
 var crossChineseDisplayRankingCount = regexp.MustCompile(`(?:展示|显示|列出|给出|提供)\s*([一二两三四五六七八九十百]{1,5})\s*(?:个|项|名|条)`)
@@ -21,10 +24,11 @@ type crossScopeEvidence struct {
 }
 
 type crossScopeClause struct {
-	text      string
-	mentions  []crossScopeMention
-	groupBy   Dimension
-	uncertain bool
+	text       string
+	mentions   []crossScopeMention
+	groupBy    Dimension
+	uncertain  bool
+	statistics bool
 }
 
 type crossScopeMention struct {
@@ -56,6 +60,9 @@ type crossScopeSelection struct {
 
 func requiresCrossStatistics(scope crossScopeEvidence) bool {
 	for _, clause := range scope.clauses {
+		if !clause.statistics {
+			continue
+		}
 		positive := make(map[Dimension]int)
 		for _, mention := range clause.mentions {
 			if !mention.excluded {
@@ -197,7 +204,92 @@ func buildCrossScopeEvidence(query string, snapshot *ServingSnapshot, selections
 			clause.mentions = append(clause.mentions, crossScopeMention{dimension: selection.dimension, value: selection.value, category: selection.category, excluded: selection.excluded, start: len(clause.text), end: len(clause.text)})
 		}
 	}
+	inheritCrossScopeConditions(&result)
+	for index := range result.clauses {
+		result.clauses[index].statistics = crossClauseRequestsStatistics(result.clauses[index])
+	}
 	return result
+}
+
+// inheritCrossScopeConditions handles a natural two-sentence form such as:
+// "上海的 Java 岗位有多少？按主、副岗位族合并统计，前 8 个分别是什么？"
+// The second sentence names only the grouping. It is not a new global
+// job-family question: it inherits the immediately preceding confirmed
+// filters. We deliberately do not look further back than one sentence, so an
+// unrelated earlier question can never silently become this clause's scope.
+func inheritCrossScopeConditions(scope *crossScopeEvidence) {
+	if scope == nil {
+		return
+	}
+	for index := range scope.clauses {
+		clause := &scope.clauses[index]
+		if index == 0 || clause.groupBy == "" || clause.uncertain || crossHasPositiveMentions(clause.mentions) {
+			continue
+		}
+		previous := scope.clauses[index-1]
+		if previous.uncertain || !crossHasPositiveMentions(previous.mentions) {
+			continue
+		}
+		// Keep the source wording in the inherited clause. Besides retaining
+		// negation and historical-reference semantics, the source offsets keep
+		// relation parsing anchored to the condition wording that was actually
+		// supplied by the user.
+		clause.text = previous.text + "；" + clause.text
+		clause.mentions = append([]crossScopeMention(nil), previous.mentions...)
+	}
+}
+
+func crossHasPositiveMentions(mentions []crossScopeMention) bool {
+	for _, mention := range mentions {
+		if !mention.excluded {
+			return true
+		}
+	}
+	return false
+}
+
+// crossClauseRequestsStatistics excludes a presentation-only sentence from
+// the current-job-statistics plan. It may repeat formal conditions and name a
+// ranking dimension (for example, "绘制排名前 3 个岗位族的趋势图"), but it is
+// a request for independently drawn curves, not another aggregate count.
+func crossClauseRequestsStatistics(clause crossScopeClause) bool {
+	if crossPresentationOnlyClause(clause.text) {
+		return false
+	}
+	if clause.groupBy != "" {
+		return true
+	}
+	if !crossHasPositiveMentions(clause.mentions) {
+		return false
+	}
+	for _, marker := range []string{"多少", "数量", "总数", "统计", "排名", "排行", "最多"} {
+		if strings.Contains(clause.text, marker) {
+			return true
+		}
+	}
+	return strings.Contains(clause.text, "岗位") || strings.Contains(clause.text, "职位")
+}
+
+func crossPresentationOnlyClause(text string) bool {
+	containsPresentation := false
+	for _, marker := range []string{"绘制", "画图", "画出", "趋势图", "趋势曲线", "曲线"} {
+		if strings.Contains(text, marker) {
+			containsPresentation = true
+			break
+		}
+	}
+	if !containsPresentation {
+		return false
+	}
+	// A sentence may request a count and a chart together. In that case it
+	// remains a statistics clause; only a pure presentation instruction is
+	// excluded from the aggregate plan.
+	for _, marker := range []string{"有多少", "多少个", "岗位数", "职位数", "数量", "统计"} {
+		if strings.Contains(text, marker) {
+			return false
+		}
+	}
+	return true
 }
 
 // splitCrossScopeClauses treats a comma as a sub-question boundary only when
@@ -399,7 +491,7 @@ func crossOnlyConjunction(text string) bool {
 }
 
 func crossRequestedGrouping(text string, mentions []crossScopeMention) Dimension {
-	if (strings.Contains(text, "岗位族") || strings.Contains(text, "岗位类别")) && (strings.Contains(text, "哪些") || strings.Contains(text, "哪个") || strings.Contains(text, "排行") || strings.Contains(text, "排名") || strings.Contains(text, "分组") || strings.Contains(text, "按岗位族") || crossExplicitRankingCount.MatchString(text) || crossChineseRankingCount.MatchString(text)) {
+	if (strings.Contains(text, "岗位族") || strings.Contains(text, "岗位类别")) && (strings.Contains(text, "哪些") || strings.Contains(text, "哪个") || strings.Contains(text, "排行") || strings.Contains(text, "排名") || strings.Contains(text, "分组") || strings.Contains(text, "按岗位族") || strings.Contains(text, "按主、副岗位族") || strings.Contains(text, "按主副岗位族") || strings.Contains(text, "分别是什么") || strings.Contains(text, "数量最多") || crossExplicitRankingCount.MatchString(text) || crossChineseRankingCount.MatchString(text)) {
 		return DimensionJobFamily
 	}
 	if strings.Contains(text, "按项目") || strings.Contains(text, "哪些项目") || strings.Contains(text, "项目排名") {
@@ -428,10 +520,22 @@ func validateCrossScopePlan(plan CrossStatisticsPlan, scope crossScopeEvidence) 
 	if len(scope.clauses) == 0 {
 		return contractError(ErrorInvalidValue, "scope", "无法从用户问题确认统计范围")
 	}
+	statisticsClauses := 0
+	for _, clause := range scope.clauses {
+		if clause.statistics {
+			statisticsClauses++
+		}
+	}
+	if statisticsClauses == 0 {
+		return contractError(ErrorInvalidValue, "scope", "无法从用户问题确认统计范围")
+	}
 	assignments := make([][]CrossStatisticsQuery, len(scope.clauses))
 	for _, query := range plan.SubQueries {
 		matched := -1
 		for index, clause := range scope.clauses {
+			if !clause.statistics {
+				continue
+			}
 			if validateCrossScopeQuery(query, clause) == nil {
 				if matched != -1 {
 					return contractError(ErrorInvalidCombination, "scope", "子问题归属不明确")
@@ -445,6 +549,9 @@ func validateCrossScopePlan(plan CrossStatisticsPlan, scope crossScopeEvidence) 
 		assignments[matched] = append(assignments[matched], query)
 	}
 	for index, clause := range scope.clauses {
+		if !clause.statistics {
+			continue
+		}
 		if clause.uncertain {
 			return contractError(ErrorInvalidCombination, "scope", "用户范围含义或正式映射不明确")
 		}

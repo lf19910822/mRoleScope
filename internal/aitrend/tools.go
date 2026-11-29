@@ -146,7 +146,9 @@ type ToolDescriptor struct {
 	Parameters  json.RawMessage
 }
 
-// Descriptors returns only tools registered by this registry in stable order.
+// Descriptors returns only model-callable tools registered by this registry in
+// stable order. Application-only tools, such as cross statistics, remain
+// callable through their handler but never appear in a model discovery list.
 func (registry *ToolRegistry) Descriptors() []ToolDescriptor {
 	if registry == nil {
 		return nil
@@ -154,7 +156,7 @@ func (registry *ToolRegistry) Descriptors() []ToolDescriptor {
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	result := make([]ToolDescriptor, 0, len(registry.tools))
-	for _, descriptor := range trendToolDescriptors() {
+	for _, descriptor := range modelTrendToolDescriptors() {
 		if _, ok := registry.tools[descriptor.Name]; ok {
 			result = append(result, descriptor)
 		}
@@ -177,6 +179,21 @@ func trendToolDescriptors() []ToolDescriptor {
 		{Name: ToolBatchValidateDraft, Description: "Validate up to eight curve drafts.", Parameters: json.RawMessage(`{"type":"array","maxItems":8}`)},
 		{Name: ToolCrossStatistics, Description: "Count or rank current effective jobs using confirmed formal conditions; groups are ANDed, values within a group are any/all, and exclusions apply to the same jobs. Historical cross statistics and cross-dimension OR are unavailable. Results are aggregates only; charts remain independent single-dimension trends.", Parameters: crossStatisticsToolParameters()},
 	}
+}
+
+// modelTrendToolDescriptors is intentionally narrower than the registry. The
+// application still registers cross statistics for its own verified plan, but
+// a planning model must never manufacture the multi-condition sub_queries.
+func modelTrendToolDescriptors() []ToolDescriptor {
+	descriptors := trendToolDescriptors()
+	result := make([]ToolDescriptor, 0, len(descriptors)-1)
+	for _, descriptor := range descriptors {
+		if descriptor.Name == ToolCrossStatistics {
+			continue
+		}
+		result = append(result, descriptor)
+	}
+	return result
 }
 
 func crossStatisticsToolParameters() json.RawMessage {
@@ -204,6 +221,16 @@ func validateToolCallContract(call ToolCall) error {
 		return contractError(ErrorInvalidJSON, "params", "tool parameters are invalid JSON")
 	}
 	return nil
+}
+
+// validateModelToolCallContract preserves the registry's internal cross tool
+// while preventing any model provider (including a compatible endpoint that
+// ignores its advertised schema) from invoking it.
+func validateModelToolCallContract(call ToolCall) error {
+	if call.Name == ToolCrossStatistics {
+		return contractError(ErrorInvalidEnum, "tool", "交叉统计由应用根据已确认范围执行")
+	}
+	return validateToolCallContract(call)
 }
 
 func trendToolParameters() json.RawMessage {

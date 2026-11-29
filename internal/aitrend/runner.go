@@ -161,6 +161,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	optionsLoaded := false
 	var crossRun *crossStatisticsSession
 	crossRequired := false
+	var applicationCrossToolResult *ToolCallResult
 	crossUsage := func(input, output int) {
 		inputTokens += input
 		outputTokens += output
@@ -265,11 +266,65 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 			tools.CrossRun = crossRun
 		}
 	}
-	ctx = withCrossRequired(ctx, crossRequired)
 	registry, err = tools.Registry()
 	if err != nil {
 		return err
 	}
+	finishCrossWithoutDraft := func(runErr error) error {
+		result.Partial = true
+		if deliveryErr := emitCrossChartUnavailable(ctx, streamEmit); deliveryErr != nil {
+			runner.persistAudit(ctx, query, result, nil, inputTokens, outputTokens, auditOperations, auditStarted, deliveryErr)
+			return deliveryErr
+		}
+		if deliveryErr := runner.emitCrossResults(ctx, crossRun.records, tools.Snapshot, false, crossUnavailableReason(crossRun), streamEmit, crossUsage); deliveryErr != nil {
+			runner.persistAudit(ctx, query, result, nil, inputTokens, outputTokens, auditOperations, auditStarted, deliveryErr)
+			return deliveryErr
+		}
+		doneErr := streamEmit(StreamEvent{Type: StreamEventDone, Status: StreamPartial})
+		runner.persistAudit(ctx, query, result, nil, inputTokens, outputTokens, auditOperations, auditStarted, runErr)
+		return doneErr
+	}
+	if crossRequired {
+		// The application owns this boundary: formal snapshot -> statistics
+		// plan -> verified group values -> independent curve candidates. The
+		// model cannot supply or repair cross-statistics sub_queries.
+		applicationPlan, planErr := buildApplicationCrossPlan(crossRun.scope)
+		if planErr != nil {
+			return finishCrossWithoutDraft(planErr)
+		}
+		crossResult, statisticsErr := executeApplicationCrossStatistics(ctx, registry, applicationPlan.statistics, streamEmit)
+		applicationCrossToolResult = &crossResult
+		result = OrchestrationResult{
+			ToolResults:          []ToolCallResult{crossResult},
+			ServiceTags:          append([]ServiceTag(nil), serviceTags...),
+			ClassificationStatus: classificationStatus,
+			ClassificationInput:  classificationInput,
+			ClassificationOutput: classificationOutput,
+			ClassificationTime:   classificationDuration,
+			AgentResponse:        AgentResponse{ContractVersion: AgentContractVersionV1, ResponseModes: []ResponseMode{ResponseModeTrend}},
+		}
+		if statisticsErr != nil {
+			return finishCrossWithoutDraft(statisticsErr)
+		}
+		plannedIntent, planErr = applicationPlan.trendIntent(crossRun.records)
+		if planErr != nil {
+			return finishCrossWithoutDraft(planErr)
+		}
+		groups = candidateGroups(plannedIntent, resolver)
+		if len(groups) == 0 {
+			return finishCrossWithoutDraft(contractError(ErrorUnavailableValue, "curves", "未找到可用于趋势图的正式值"))
+		}
+		applicationProvider, providerErr := newApplicationCrossIntentProvider(plannedIntent, groups)
+		if providerErr != nil {
+			return finishCrossWithoutDraft(providerErr)
+		}
+		toolProvider = applicationProvider
+		usesToolSession = true
+	}
+	// `crossRequired` used to force a model call to the statistics tool. A
+	// cross flow now ran before the orchestrator, so the subsequent bounded
+	// loop only reads summaries for application-selected curves.
+	ctx = withCrossRequired(ctx, false)
 	orchestrator := Orchestrator{
 		ToolAnalyzer: toolProvider,
 		Analyzer: func(analyzeContext context.Context, correction *ContractError) ([]byte, error) {
@@ -295,6 +350,9 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		ServiceTags:     append([]ServiceTag(nil), serviceTags...),
 	}
 	result, err = orchestrator.RunWithInput(ctx, query)
+	if applicationCrossToolResult != nil {
+		result.ToolResults = append([]ToolCallResult{*applicationCrossToolResult}, result.ToolResults...)
+	}
 	result.ServiceTags = append([]ServiceTag(nil), serviceTags...)
 	result.ClassificationStatus = classificationStatus
 	result.ClassificationInput = classificationInput

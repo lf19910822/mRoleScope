@@ -57,3 +57,20 @@ func TestValidateToolCallContractRejectsUnknownAndMalformedCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestValidateModelToolCallContractRejectsApplicationOnlyCrossStatistics(t *testing.T) {
+	call := ToolCall{Name: ToolCrossStatistics, Params: json.RawMessage(`{"sub_queries":[]}`)}
+	if err := validateToolCallContract(call); err != nil {
+		t.Fatalf("internal application contract rejected cross tool: %v", err)
+	}
+	err := validateModelToolCallContract(call)
+	contractErr, ok := err.(*ContractError)
+	if !ok || contractErr.Code != ErrorInvalidEnum || contractErr.Field != "tool" {
+		t.Fatalf("model cross call was not rejected at the boundary: %#v", err)
+	}
+	for _, descriptor := range modelTrendToolDescriptors() {
+		if descriptor.Name == ToolCrossStatistics {
+			t.Fatalf("model-facing descriptors leaked cross statistics: %#v", descriptor)
+		}
+	}
+}

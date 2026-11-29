@@ -36,7 +36,7 @@ func TestHasConflictingRanges(t *testing.T) {
 
 func TestIntentPromptDefinesGenericScopeAndRankingRules(t *testing.T) {
 	prompt := IntentPromptV1()
-	for _, phrase := range []string{"具体正式值或已确认别名", "要求整个类别时保留类别范围", "[\"*\"]", "ranking.limit", "产品默认范围 month", "默认数量为 8", "日期表达只决定时间范围", "avg_daily_active_jobs", "response_modes", "ai-trend-agent-v1", "guidance", "只能返回工具调用", "不得同时输出解释文字", "assistant_message"} {
+	for _, phrase := range []string{"具体正式值或已确认别名", "要求整个类别时保留类别范围", "[\"*\"]", "本次请求中成功返回的目录结果", "不得自行翻译、拼音化、英文化、大小写改写或猜测正式值", "必须先依据失败涉及的维度调用相关目录工具", "ranking.limit", "产品默认范围 month", "默认数量为 8", "日期表达只决定时间范围", "avg_daily_active_jobs", "response_modes", "ai-trend-agent-v1", "guidance", "只能返回工具调用", "不得同时输出解释文字", "assistant_message"} {
 		if !strings.Contains(prompt, phrase) {
 			t.Fatalf("intent prompt missing %q", phrase)
 		}
