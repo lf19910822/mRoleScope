@@ -88,6 +88,36 @@ func TestCrossInsightRejectsIncorrectFreeTextAndRetainsFact(t *testing.T) {
 	}
 }
 
+func TestCrossInsightSkipsInvalidOptionalSelectorsWithoutFailingDelivery(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	records := []crossStatisticsRecord{{query: CrossStatisticsQuery{ID: "q", Time: CrossTimeCurrent, GroupBy: DimensionJobFamily, Conditions: []CrossConditionGroup{crossCategory("game-engines")}}, result: jdserving.CrossStatisticsResult{Total: 12, Groups: []jdserving.CrossStatisticsGroup{{Value: "backend", Label: "后端", Count: 9}, {Value: "frontend", Label: "前端", Count: 3}}}}}
+	provider := &crossInsightTestProvider{scriptedToolProvider: &scriptedToolProvider{}, response: json.RawMessage(`{"insights":[{"kind":"top_group","sub_query_id":"q","other_sub_query_id":"q"},{"kind":"compare_counts","sub_query_id":"q","other_sub_query_id":"q"}]}`)}
+	var output strings.Builder
+	var events []StreamEvent
+	if err := (&TrendRunner{Provider: provider}).emitCrossResults(context.Background(), records, snapshot, false, "", func(event StreamEvent) error {
+		events = append(events, event)
+		output.WriteString(event.Delta)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "12 个岗位") || strings.Contains(output.String(), "岗位最多的岗位族") {
+		t.Fatalf("invalid optional selectors changed verified delivery: %q", output.String())
+	}
+	explanationCompleted := false
+	for _, event := range events {
+		if event.Type == StreamEventOperation && event.Tool == string(ToolExplainDraft) && event.Status == StreamFailed {
+			t.Fatalf("invalid optional selectors must not fail delivery: %#v", events)
+		}
+		if event.Type == StreamEventOperation && event.Tool == string(ToolExplainDraft) && event.Status == StreamCompleted {
+			explanationCompleted = true
+		}
+	}
+	if !explanationCompleted {
+		t.Fatalf("expected optional explanation step to complete: %#v", events)
+	}
+}
+
 func TestCrossModelReceivesCompleteSummaryWhenRankingExceedsOnePage(t *testing.T) {
 	result := jdserving.CrossStatisticsResult{Total: 12}
 	for index := 0; index < 12; index++ {
