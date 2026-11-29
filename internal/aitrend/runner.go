@@ -306,7 +306,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		if statisticsErr != nil {
 			return finishCrossWithoutDraft(statisticsErr)
 		}
-		plannedIntent, planErr = applicationPlan.trendIntent(crossRun.records)
+		plannedIntent, planErr = applicationPlan.trendIntent(crossRun.records, tools.Snapshot)
 		if planErr != nil {
 			return finishCrossWithoutDraft(planErr)
 		}

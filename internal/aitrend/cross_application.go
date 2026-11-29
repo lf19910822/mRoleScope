@@ -18,6 +18,7 @@ type applicationCrossPlan struct {
 
 type applicationCrossChartPlan struct {
 	mentions       []crossScopeMention
+	exclusions     []crossScopeMention
 	groupBy        Dimension
 	rankingLimit   int
 	groupRequested bool
@@ -247,11 +248,20 @@ func applicationCrossTime(text string) CrossTime {
 
 func buildApplicationCrossChartPlan(scope crossScopeEvidence) applicationCrossChartPlan {
 	result := applicationCrossChartPlan{}
+	appendMentions := func(mentions []crossScopeMention) {
+		for _, mention := range mentions {
+			if mention.excluded {
+				result.exclusions = append(result.exclusions, mention)
+				continue
+			}
+			result.mentions = append(result.mentions, mention)
+		}
+	}
 	for _, clause := range scope.clauses {
 		if clause.statistics || !crossPresentationOnlyClause(clause.text) {
 			continue
 		}
-		result.mentions = append(result.mentions, applicationCrossPositiveMentions(clause.mentions)...)
+		appendMentions(clause.mentions)
 		if clause.groupBy != "" {
 			result.groupBy = clause.groupBy
 			result.groupRequested = true
@@ -267,7 +277,7 @@ func buildApplicationCrossChartPlan(scope crossScopeEvidence) applicationCrossCh
 			if !clause.statistics {
 				continue
 			}
-			result.mentions = append(result.mentions, applicationCrossPositiveMentions(clause.mentions)...)
+			appendMentions(clause.mentions)
 			break
 		}
 	}
@@ -288,16 +298,7 @@ func buildApplicationCrossChartPlan(scope crossScopeEvidence) applicationCrossCh
 		result.rankingLimit = DefaultRankingLimit
 	}
 	result.mentions = applicationCrossUniqueMentions(result.mentions)
-	return result
-}
-
-func applicationCrossPositiveMentions(mentions []crossScopeMention) []crossScopeMention {
-	result := make([]crossScopeMention, 0, len(mentions))
-	for _, mention := range mentions {
-		if !mention.excluded {
-			result = append(result, mention)
-		}
-	}
+	result.exclusions = applicationCrossUniqueMentions(result.exclusions)
 	return result
 }
 
@@ -317,7 +318,11 @@ func applicationCrossUniqueMentions(mentions []crossScopeMention) []crossScopeMe
 
 // trendIntent derives every curve from direct user wording or a verified
 // current-job-statistics group. It never accepts a model-proposed group value.
-func (plan applicationCrossPlan) trendIntent(records []crossStatisticsRecord) (Intent, error) {
+func (plan applicationCrossPlan) trendIntent(records []crossStatisticsRecord, snapshot *ServingSnapshot) (Intent, error) {
+	exclusions, err := applicationCrossTrendExclusions(plan.chart.exclusions, snapshot)
+	if err != nil {
+		return Intent{}, err
+	}
 	intent := Intent{
 		ContractVersion: ContractVersionV1,
 		TimeRange:       TimeRange{Kind: RangeMonth},
@@ -331,9 +336,18 @@ func (plan applicationCrossPlan) trendIntent(records []crossStatisticsRecord) (I
 		}
 		used[key] = true
 		id := fmt.Sprintf("%s-%d", prefix, len(intent.SubQueries)+1)
+		// A category is a verified set of formal values.  Its curves are still
+		// independent single-dimension series, but limiting the set to one here
+		// would silently drop every value after the resolver's first candidate.
+		// Direct concrete conditions remain one curve each.
+		limit := 1
+		if category {
+			limit = DefaultRankingLimit
+		}
 		intent.SubQueries = append(intent.SubQueries, SubQuery{
 			ID: id, Dimension: dimension, Expressions: []string{value}, IncludeSecondary: includeSecondary,
-			Ranking: RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 1},
+			Exclusions: append([]string(nil), exclusions[dimension]...),
+			Ranking:    RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: limit},
 		})
 	}
 	for _, mention := range plan.chart.mentions {
@@ -361,6 +375,42 @@ func (plan applicationCrossPlan) trendIntent(records []crossStatisticsRecord) (I
 		}
 	}
 	return intent, nil
+}
+
+// applicationCrossTrendExclusions converts only the formally confirmed
+// exclusions for the matching dimension into ordinary single-curve query
+// exclusions. Category exclusions must be expanded from the same snapshot;
+// otherwise a category curve could silently reintroduce an excluded value.
+func applicationCrossTrendExclusions(mentions []crossScopeMention, snapshot *ServingSnapshot) (map[Dimension][]string, error) {
+	if snapshot == nil {
+		return nil, contractError(ErrorConfigurationFailure, "curves", "无法确认曲线排除范围")
+	}
+	result := make(map[Dimension][]string)
+	seen := make(map[Dimension]map[string]bool)
+	appendValue := func(dimension Dimension, value string) {
+		if seen[dimension] == nil {
+			seen[dimension] = make(map[string]bool)
+		}
+		if value == "" || seen[dimension][value] {
+			return
+		}
+		seen[dimension][value] = true
+		result[dimension] = append(result[dimension], value)
+	}
+	for _, mention := range mentions {
+		if !mention.category {
+			appendValue(mention.dimension, mention.value)
+			continue
+		}
+		values, _, ok := snapshot.categoryValues(mention.value)
+		if !ok || len(values) == 0 {
+			return nil, contractError(ErrorUnavailableValue, "curves", "无法确认排除类别的正式值")
+		}
+		for _, value := range values {
+			appendValue(mention.dimension, value.Value)
+		}
+	}
+	return result, nil
 }
 
 func applicationCrossGroupingRecord(records []crossStatisticsRecord, chart applicationCrossChartPlan) (crossStatisticsRecord, bool) {
