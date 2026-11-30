@@ -316,9 +316,8 @@ func (provider *QwenIntentProvider) AnalyzeIntentTurn(ctx context.Context, query
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
 		return IntentToolTurn{}, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
-	hasTrendSummary := historyContainsTool(history, ToolBatchTrendSummary) || historyContainsTool(history, ToolReadTrendSummary)
 	crossRequired := crossRequiredFromContext(ctx)
-	canFinish := hasTrendSummary && !historyHasModelToolFailure(history)
+	canFinish := historyHasTrendEvidence(history) && !historyHasModelToolFailure(history)
 	messages := []qwenTrendMessage{
 		{Role: "system", Content: IntentPromptV1()},
 		{Role: "user", Content: toolLoopUserPrompt(query, correction, history, serviceTagsFromContext(ctx), crossRequired)},

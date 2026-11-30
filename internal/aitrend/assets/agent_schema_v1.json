@@ -26,6 +26,9 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["id", "dimension", "expressions", "ranking"],
+                "allOf": [
+                  {"if": {"properties": {"dimension": {"const": "job_family"}}}, "else": {"not": {"required": ["include_secondary"]}}}
+                ],
                 "properties": {
                   "id": {"type": "string", "minLength": 1},
                   "dimension": {"enum": ["technology", "project", "job_family", "location"]},

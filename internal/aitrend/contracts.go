@@ -235,9 +235,16 @@ type StreamEvent struct {
 }
 
 func DecodeIntent(data []byte) (Intent, error) {
+	return decodeIntent(data, false)
+}
+
+func decodeIntent(data []byte, normalizeModelFields bool) (Intent, error) {
 	var intent Intent
 	if err := decodeStrict(data, &intent); err != nil {
 		return Intent{}, &ContractError{Code: ErrorInvalidJSON, Message: err.Error()}
+	}
+	if normalizeModelFields {
+		normalizeModelIntentFields(&intent)
 	}
 	if err := ValidateIntent(intent); err != nil {
 		return Intent{}, err
@@ -249,6 +256,17 @@ func DecodeIntent(data []byte) (Intent, error) {
 // Intent payloads so existing providers can migrate without changing the
 // curve contract in one step.
 func DecodeAgentResponse(data []byte) (AgentResponse, error) {
+	return decodeAgentResponse(data, false)
+}
+
+// DecodeModelAgentResponse applies the narrow compatibility normalization
+// reserved for model output. Public contract decoders remain strict so other
+// callers cannot rely on an irrelevant field being silently accepted.
+func DecodeModelAgentResponse(data []byte) (AgentResponse, error) {
+	return decodeAgentResponse(data, true)
+}
+
+func decodeAgentResponse(data []byte, normalizeModelFields bool) (AgentResponse, error) {
 	var version struct {
 		ContractVersion string `json:"contract_version"`
 	}
@@ -256,7 +274,7 @@ func DecodeAgentResponse(data []byte) (AgentResponse, error) {
 		return AgentResponse{}, &ContractError{Code: ErrorInvalidJSON, Message: err.Error()}
 	}
 	if version.ContractVersion == ContractVersionV1 {
-		intent, err := DecodeIntent(data)
+		intent, err := decodeIntent(data, normalizeModelFields)
 		if err != nil {
 			return AgentResponse{}, err
 		}
@@ -266,10 +284,24 @@ func DecodeAgentResponse(data []byte) (AgentResponse, error) {
 	if err := decodeStrict(data, &response); err != nil {
 		return AgentResponse{}, &ContractError{Code: ErrorInvalidJSON, Message: err.Error()}
 	}
+	if normalizeModelFields && response.TrendIntent != nil {
+		normalizeModelIntentFields(response.TrendIntent)
+	}
 	if err := ValidateAgentResponse(response); err != nil {
 		return AgentResponse{}, err
 	}
 	return response, nil
+}
+
+func normalizeModelIntentFields(intent *Intent) {
+	if intent == nil {
+		return
+	}
+	for index := range intent.SubQueries {
+		if intent.SubQueries[index].Dimension != DimensionJobFamily {
+			intent.SubQueries[index].IncludeSecondary = nil
+		}
+	}
 }
 
 func ValidateAgentResponse(response AgentResponse) error {

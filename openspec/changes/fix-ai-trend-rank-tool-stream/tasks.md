@@ -7,6 +7,10 @@
 - [x] 1.3 增加红测，复现项目全维度排名后直接返回最终 Intent 被错误拒绝。
 - [x] 1.4 将成功的 `rank_trend_values` 纳入工具会话的趋势证据守卫，保留失败处理和
   现有草稿校验。
+- [x] 1.5 增加红测，复现成功项目排名后 Qwen 未进入严格最终 JSON 阶段，以及最终
+  Intent 携带无语义 `include_secondary` 时无法生成 Draft。
+- [x] 1.6 将排名结果接入 Qwen 的最终 JSON 阶段，收紧 Agent Schema 和提示词，并在
+  模型专用解码入口规范化非岗位族 `include_secondary`，保持正式契约严格校验。
 
 ## Verification
 

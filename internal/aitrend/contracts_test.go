@@ -77,6 +77,17 @@ func TestDecodeAgentResponseSupportsGuidanceTrendAndMixedModes(t *testing.T) {
 	}
 }
 
+func TestDecodeModelAgentResponseDropsUnrelatedSecondaryOption(t *testing.T) {
+	raw := []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["trend"],"trend_intent":{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"projects","dimension":"project","expressions":["*"],"include_secondary":true,"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":8}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}}`)
+	if _, err := DecodeAgentResponse(raw); err == nil {
+		t.Fatal("strict Agent contract accepted a project secondary-family option")
+	}
+	response, err := DecodeModelAgentResponse(raw)
+	if err != nil || response.TrendIntent == nil || response.TrendIntent.SubQueries[0].IncludeSecondary != nil {
+		t.Fatalf("model response = %#v, err=%v", response, err)
+	}
+}
+
 func TestDecodeAgentResponseRejectsInvalidModeCombinations(t *testing.T) {
 	tests := []string{
 		`{"contract_version":"ai-trend-agent-v1","response_modes":[]}`,

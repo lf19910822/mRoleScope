@@ -9,6 +9,11 @@
 `read_trend_summary` 或 `batch_trend_summary`。因此它错误要求模型再调用一次冗余
 摘要工具，并在模型直接返回最终 Intent 时以 `invalid_combination` 终止。
 
+真实测试环境进一步表明，成功的排名工具结果没有让 Qwen 进入严格的最终 JSON
+阶段；模型可能在最终 Intent 的非岗位族子问题上重复输出
+`include_secondary`。该字段对项目、技术和地点没有语义，但当前通用 Agent Schema
+允许它，严格契约随后会拒绝整个 Intent，浪费纠错轮次后仍无法生成草稿。
+
 ## What Changes
 
 - 将 `rank_trend_values` 加入安全工具白名单。
@@ -17,8 +22,13 @@
 - 将成功的 `rank_trend_values` 作为全维度排名场景的趋势证据；其后可直接返回
   最终 Intent，由现有确定性草稿构建与校验继续完成。
 - 增加项目排名工具结果直接进入草稿的回归测试。
+- 让成功的排名工具结果也触发 Qwen 的严格最终 JSON 阶段，并在提示词与 Schema
+  中明确 `include_secondary` 仅适用于 `job_family`。
+- 在模型输入边界丢弃非岗位族 `include_secondary` 的无语义值，同时保留正式
+  `DecodeAgentResponse` 对该无效组合的严格拒绝。
+- 增加真实工具循环下“项目排名后携带无语义副岗位族开关”仍可生成 Draft 的回归测试。
 
 ## Impact
 
-影响 AI 趋势 NDJSON 流的工具事件转发和工具会话完成条件；不改变 Serving 查询、
-Draft 结构或提示词。
+影响 AI 趋势 NDJSON 流的工具事件转发、工具会话完成条件和模型输入规范化；不改变
+Serving 查询或 Draft 结构。
