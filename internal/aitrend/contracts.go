@@ -263,7 +263,11 @@ func DecodeAgentResponse(data []byte) (AgentResponse, error) {
 // reserved for model output. Public contract decoders remain strict so other
 // callers cannot rely on an irrelevant field being silently accepted.
 func DecodeModelAgentResponse(data []byte) (AgentResponse, error) {
-	return decodeAgentResponse(data, true)
+	normalized, err := normalizeModelAgentResponseJSON(data)
+	if err != nil {
+		return AgentResponse{}, &ContractError{Code: ErrorInvalidJSON, Message: err.Error()}
+	}
+	return decodeAgentResponse(normalized, true)
 }
 
 func decodeAgentResponse(data []byte, normalizeModelFields bool) (AgentResponse, error) {
@@ -302,6 +306,63 @@ func normalizeModelIntentFields(intent *Intent) {
 			intent.SubQueries[index].IncludeSecondary = nil
 		}
 	}
+}
+
+// normalizeModelAgentResponseJSON removes only the redundant tool parameter
+// that compatible model endpoints may copy into a final Intent. The ordinary
+// strict decode still rejects every other unknown field.
+func normalizeModelAgentResponseJSON(data []byte) ([]byte, error) {
+	var version struct {
+		ContractVersion string `json:"contract_version"`
+	}
+	if err := json.Unmarshal(data, &version); err != nil {
+		return nil, err
+	}
+	switch version.ContractVersion {
+	case ContractVersionV1:
+		return normalizeModelIntentJSON(data)
+	case AgentContractVersionV1:
+		var response map[string]json.RawMessage
+		if err := json.Unmarshal(data, &response); err != nil {
+			return nil, err
+		}
+		intent, ok := response["trend_intent"]
+		if !ok || string(intent) == "null" {
+			return data, nil
+		}
+		normalizedIntent, err := normalizeModelIntentJSON(intent)
+		if err != nil {
+			return nil, err
+		}
+		response["trend_intent"] = normalizedIntent
+		return json.Marshal(response)
+	default:
+		return data, nil
+	}
+}
+
+func normalizeModelIntentJSON(data []byte) ([]byte, error) {
+	var intent map[string]json.RawMessage
+	if err := json.Unmarshal(data, &intent); err != nil {
+		return nil, err
+	}
+	subQueries, ok := intent["sub_queries"]
+	if !ok {
+		return data, nil
+	}
+	var queries []map[string]json.RawMessage
+	if err := json.Unmarshal(subQueries, &queries); err != nil {
+		return data, nil
+	}
+	for _, query := range queries {
+		delete(query, "sub_query_id")
+	}
+	normalizedQueries, err := json.Marshal(queries)
+	if err != nil {
+		return nil, err
+	}
+	intent["sub_queries"] = normalizedQueries
+	return json.Marshal(intent)
 }
 
 func ValidateAgentResponse(response AgentResponse) error {

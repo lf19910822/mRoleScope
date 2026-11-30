@@ -88,6 +88,24 @@ func TestDecodeModelAgentResponseDropsUnrelatedSecondaryOption(t *testing.T) {
 	}
 }
 
+func TestDecodeModelAgentResponseDropsRedundantToolSubQueryID(t *testing.T) {
+	raw := []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["trend"],"trend_intent":{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"projects","sub_query_id":"projects","dimension":"project","expressions":["*"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":8}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}}`)
+	if _, err := DecodeAgentResponse(raw); err == nil {
+		t.Fatal("strict Agent contract accepted a redundant tool sub-query id")
+	}
+	response, err := DecodeModelAgentResponse(raw)
+	if err != nil || response.TrendIntent == nil || response.TrendIntent.SubQueries[0].ID != "projects" {
+		t.Fatalf("model response = %#v, err=%v", response, err)
+	}
+}
+
+func TestDecodeModelAgentResponseKeepsOtherUnknownFieldsStrict(t *testing.T) {
+	raw := []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["trend"],"trend_intent":{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"projects","dimension":"project","expressions":["*"],"unexpected":true,"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":8}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}}`)
+	if _, err := DecodeModelAgentResponse(raw); err == nil {
+		t.Fatal("model response accepted an unrelated unknown field")
+	}
+}
+
 func TestDecodeAgentResponseRejectsInvalidModeCombinations(t *testing.T) {
 	tests := []string{
 		`{"contract_version":"ai-trend-agent-v1","response_modes":[]}`,

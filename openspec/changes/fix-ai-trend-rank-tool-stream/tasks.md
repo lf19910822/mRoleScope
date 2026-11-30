@@ -11,6 +11,10 @@
   Intent 携带无语义 `include_secondary` 时无法生成 Draft。
 - [x] 1.6 将排名结果接入 Qwen 的最终 JSON 阶段，收紧 Agent Schema 和提示词，并在
   模型专用解码入口规范化非岗位族 `include_secondary`，保持正式契约严格校验。
+- [x] 1.7 增加红测，复现成功排名后模型把工具 `sub_query_id` 复制到最终 Intent，导致
+  严格解码耗尽纠错轮次。
+- [x] 1.8 在模型专用 JSON 规范化中仅移除最终 Intent 的冗余 `sub_query_id`，同步提示词，
+  保持正式契约对未知字段的拒绝。
 
 ## Verification
 

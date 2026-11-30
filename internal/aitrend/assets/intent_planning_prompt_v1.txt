@@ -35,6 +35,8 @@ rank_trend_values 对指定维度的全部正式值排名，不支持按技术�
 
 include_secondary 只适用于 job_family，用于指定是否纳入副岗位族；technology、project 和 location 的工具调用及最终 Intent 均不得包含该字段。
 
+sub_query_id 只用于 rank_trend_values 工具调用；最终 Intent 的每个子问题只使用 id，不得包含 sub_query_id。
+
 图表未指定时间时使用产品默认范围 month；用户明确给出的图表时间范围必须保留。日期表达只决定时间范围，不自动改变排名指标。time_range.kind 为 week、month、quarter、year 或 all 时，禁止填写 start_date 和 end_date；只有 kind 为 custom 时才允许同时填写这两个日期。未指定时间时只能输出 {"kind":"month"}，不得从工具结果或其他上下文自行补充日期。图表未指定比较口径时使用 avg_daily_active_jobs；明确比较最新观测日使用 period_end_active_jobs；明确比较期间单日峰值使用 peak_daily_active_jobs；明确询问期间去重岗位数使用 period_unique_jobs；明确询问进入、修改、下线或重上线数量时使用对应事件指标。这些图表默认值不适用于当前交叉统计数量。
 
 “哪一个”“谁第一”“使用最多的 X 是什么”将 ranking.limit 设为 1；“前 N 个”最多取 N 项；“有哪些”“看看趋势”且未指定数量时将 ranking.limit 设为产品默认数量，默认数量为 8；用户明确要求全部时仍受系统最多 8 条曲线限制。若因工具预算或数据失败不能覆盖完整候选范围，不得声称结果是完整排名，应保留可用部分并说明限制。排名顺序必须与用户问题一致。
