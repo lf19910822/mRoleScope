@@ -2,6 +2,35 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createAITrendDraftState } from '../ai-trend-draft-state'
 
+function createFrameScheduler() {
+  let nextHandle = 0
+  const callbacks = new Map<number, FrameRequestCallback>()
+
+  const flushNext = () => {
+    const entry = callbacks.entries().next()
+    if (entry.done) return false
+    const [handle, callback] = entry.value
+    callbacks.delete(handle)
+    callback(0)
+    return true
+  }
+
+  return {
+    requestFrame: (callback: FrameRequestCallback) => {
+      nextHandle += 1
+      callbacks.set(nextHandle, callback)
+      return nextHandle
+    },
+    cancelFrame: (handle: number) => callbacks.delete(handle),
+    flushNext,
+    flushAll: () => {
+      while (flushNext()) {
+        // Flush the visual queue one animation frame at a time.
+      }
+    },
+  }
+}
+
 describe('AI trend draft state', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -98,6 +127,46 @@ describe('AI trend draft state', () => {
     expect(state.operations.map((operation) => operation.tool)).toContain('list_available_values')
   })
 
+  it('defaults an AI job-family draft with no scope to primary-only before applying it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            [
+              JSON.stringify({
+                type: 'draft',
+                status: 'completed',
+                draft: {
+                  contract_version: 'ai-trend-draft-v1',
+                  status: 'complete',
+                  curves: [
+                    {
+                      condition: { dimension: 'job_family', value: 'backend', operator: '' },
+                      label: '后端',
+                      match_status: 'exact',
+                      reason: '按岗位族匹配',
+                      selected: true,
+                      sub_query_ids: ['job_families'],
+                    },
+                  ],
+                },
+              }),
+              JSON.stringify({ type: 'done', status: 'success' }),
+            ].join('\n') + '\n',
+          ),
+      ),
+    )
+    const state = createAITrendDraftState()
+
+    await state.submit('随便给一条岗位族曲线')
+
+    const applied = [] as boolean[]
+    state.applySelected((condition) => applied.push(condition.includeSecondary))
+    expect(state.draft?.curves[0]?.condition.includeSecondary).toBe(false)
+    expect(applied).toEqual([false])
+  })
+
   it('keeps the previous draft available while regenerating', async () => {
     let fetchCount = 0
     let releaseSecondRequest: (() => void) | undefined
@@ -172,6 +241,222 @@ describe('AI trend draft state', () => {
     expect(state.status).toBe('success')
     expect(state.assistantMessage).toBe('你好，可以查看趋势。')
     expect(state.draft).toBeUndefined()
+  })
+
+  it('collapses tool activity as soon as the first summary delta arrives', async () => {
+    const encoder = new TextEncoder()
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+    let markStreamReady: (() => void) | undefined
+    const streamReady = new Promise<void>((resolve) => {
+      markStreamReady = resolve
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              streamController = controller
+              controller.enqueue(
+                encoder.encode(
+                  [
+                    JSON.stringify({ type: 'operation', status: 'running', tool: 'rank_trend_values' }),
+                    JSON.stringify({ type: 'assistant_message', status: 'running', delta: '第一段摘要' }),
+                  ].join('\n') + '\n',
+                ),
+              )
+              markStreamReady?.()
+            },
+          }),
+          { headers: { 'Content-Type': 'application/x-ndjson' } },
+        ),
+      ),
+    )
+    const state = createAITrendDraftState()
+    const submission = state.submit('哪些项目的岗位最多？')
+
+    try {
+      await streamReady
+      await vi.waitFor(() => expect(state.assistantMessage).toBe('第一段摘要'))
+      expect(state.status).toBe('running')
+      expect(state.operations).toHaveLength(1)
+      expect(state.operationsExpanded).toBe(false)
+
+      state.operationsExpanded = true
+      streamController?.enqueue(
+        encoder.encode(
+          `${JSON.stringify({ type: 'assistant_message', status: 'running', delta: '第二段摘要' })}\n`,
+        ),
+      )
+      await vi.waitFor(() => expect(state.assistantMessage).toBe('第一段摘要第二段摘要'))
+      expect(state.operationsExpanded).toBe(true)
+    } finally {
+      streamController?.enqueue(
+        encoder.encode(`${JSON.stringify({ type: 'done', status: 'success' })}\n`),
+      )
+      streamController?.close()
+      await submission
+    }
+  })
+
+  it('publishes a draft before the pending summary display queue has finished', async () => {
+    const frames = createFrameScheduler()
+    const encoder = new TextEncoder()
+    const draft = {
+      contract_version: 'ai-trend-draft-v1',
+      status: 'complete',
+      curves: [
+        {
+          condition: {
+            dimension: 'project',
+            value: 'game.varsapura',
+            includeSecondary: false,
+            operator: '',
+          },
+          label: 'Varsapura',
+          match_status: 'exact',
+          reason: '按最近一个月平均每日活跃岗位数排序。',
+          selected: true,
+          sub_query_ids: ['projects'],
+        },
+      ],
+    }
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+    let markStreamReady: (() => void) | undefined
+    const streamReady = new Promise<void>((resolve) => {
+      markStreamReady = resolve
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              streamController = controller
+              controller.enqueue(
+                encoder.encode(
+                  [
+                    JSON.stringify({
+                      type: 'assistant_message',
+                      status: 'running',
+                      delta: '摘要仍在逐字显示。',
+                    }),
+                    JSON.stringify({ type: 'draft', status: 'completed', draft }),
+                  ].join('\n') + '\n',
+                ),
+              )
+              markStreamReady?.()
+            },
+          }),
+          { headers: { 'Content-Type': 'application/x-ndjson' } },
+        ),
+      ),
+    )
+    const state = createAITrendDraftState({
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    })
+    const submission = state.submit('哪些项目的岗位最多？')
+
+    try {
+      await streamReady
+      await vi.waitFor(() => expect(state.assistantMessage).toBe('摘要仍在逐字显示。'))
+      expect(state.displayedAssistantMessage).toBe('')
+      expect(state.status).toBe('running')
+      expect(state.draft).toEqual(draft)
+      expect(state.draftFromPreviousRequest).toBe(false)
+    } finally {
+      streamController?.enqueue(
+        encoder.encode(`${JSON.stringify({ type: 'done', status: 'success' })}\n`),
+      )
+      streamController?.close()
+      await submission
+    }
+  })
+
+  it('reveals an assistant delta progressively in its original character order', async () => {
+    const frames = createFrameScheduler()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          [
+            JSON.stringify({ type: 'assistant_message', status: 'running', delta: '甲😀乙' }),
+            JSON.stringify({ type: 'done', status: 'success' }),
+          ].join('\n') + '\n',
+        ),
+      ),
+    )
+    const state = createAITrendDraftState({
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    })
+
+    await state.submit('逐字显示')
+
+    expect(state.assistantMessage).toBe('甲😀乙')
+    expect(state.displayedAssistantMessage).toBe('')
+    expect(frames.flushNext()).toBe(true)
+    expect(state.displayedAssistantMessage).toBe('甲')
+    expect(frames.flushNext()).toBe(true)
+    expect(state.displayedAssistantMessage).toBe('甲😀')
+    frames.flushAll()
+    expect(state.displayedAssistantMessage).toBe('甲😀乙')
+  })
+
+  it('discards unseen characters from an earlier request before a new request starts', async () => {
+    const frames = createFrameScheduler()
+    const response = (delta: string) =>
+      new Response(
+        [
+          JSON.stringify({ type: 'assistant_message', status: 'running', delta }),
+          JSON.stringify({ type: 'done', status: 'success' }),
+        ].join('\n') + '\n',
+      )
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(response('旧内容')).mockResolvedValueOnce(response('新内容')),
+    )
+    const state = createAITrendDraftState({
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    })
+
+    await state.submit('第一次')
+    expect(frames.flushNext()).toBe(true)
+    expect(state.displayedAssistantMessage).toBe('旧')
+
+    await state.submit('第二次')
+    expect(state.displayedAssistantMessage).toBe('')
+    frames.flushAll()
+    expect(state.displayedAssistantMessage).toBe('新内容')
+  })
+
+  it('keeps visible characters but discards the pending display queue when stopped', async () => {
+    const frames = createFrameScheduler()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          [
+            JSON.stringify({ type: 'assistant_message', status: 'running', delta: '已显示的内容' }),
+            JSON.stringify({ type: 'done', status: 'success' }),
+          ].join('\n') + '\n',
+        ),
+      ),
+    )
+    const state = createAITrendDraftState({
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    })
+
+    await state.submit('停止显示')
+    expect(frames.flushNext()).toBe(true)
+    expect(state.displayedAssistantMessage).toBe('已')
+
+    state.stop()
+    frames.flushAll()
+    expect(state.displayedAssistantMessage).toBe('已')
   })
 
   it('keeps the previous draft when a new request fails or succeeds without a chart', async () => {

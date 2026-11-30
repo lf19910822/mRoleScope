@@ -33,6 +33,35 @@ describe('JobTrendView', () => {
     expect(exampleHandler).not.toContain('aiTrend.submit')
   })
 
+  it('keeps long tool parameters inside the AI chat panel with vertical scrolling', () => {
+    const chatScrollRule = source.match(
+      /\.job-trend-view__ai-chat-scroll \{(?<declarations>[\s\S]*?)\n\}/u,
+    )?.groups?.declarations
+    const activityListRule = source.match(
+      /\.job-trend-view__ai-activity-list \{(?<declarations>[\s\S]*?)\n\}/u,
+    )?.groups?.declarations
+    const parameterRule = source.match(
+      /\.job-trend-view__ai-activity-copy code \{(?<declarations>[\s\S]*?)\n\}/u,
+    )?.groups?.declarations
+    const nestedActivityListRule = source.match(
+      /\.job-trend-view__ai-chat-details \.job-trend-view__ai-activity-list \{(?<declarations>[\s\S]*?)\n\}/u,
+    )?.groups?.declarations
+
+    expect(chatScrollRule).toContain('min-width: 0;')
+    expect(chatScrollRule).toContain('overflow-x: hidden;')
+    expect(activityListRule).toContain('box-sizing: border-box;')
+    expect(activityListRule).toContain('max-width: 100%;')
+    expect(activityListRule).toContain('max-height: 260px;')
+    expect(activityListRule).toContain('overflow-x: hidden;')
+    expect(activityListRule).toContain('overflow-y: auto;')
+    expect(parameterRule).toContain('flex: 1 1 100%;')
+    expect(parameterRule).toContain('max-width: 100%;')
+    expect(parameterRule).toContain('overflow-wrap: anywhere;')
+    expect(parameterRule).toContain('white-space: normal;')
+    expect(nestedActivityListRule).not.toContain('max-height:')
+    expect(nestedActivityListRule).not.toContain('padding:')
+  })
+
   it('uses a compact dashboard title that remains readable in a 390px viewport', () => {
     expect(source).toContain('岗位需求变化趋势')
     expect(source).not.toContain('需求变化，看见时间的方向')

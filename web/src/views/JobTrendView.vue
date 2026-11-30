@@ -207,7 +207,7 @@ const aiDraftSelectedCount = computed(
 )
 const aiDraftCanApply = computed(() => aiDraftSelectedCount.value > 0 && !isRefreshing.value)
 const aiChatReply = computed(() => {
-  if (aiTrend.assistantMessage) return aiTrend.assistantMessage
+  if (aiTrend.displayedAssistantMessage) return aiTrend.displayedAssistantMessage
   if (aiTrend.draft?.explanation) return aiTrend.draft.explanation
   if (aiTrend.error) return aiTrend.error
   if (aiTrend.status === 'running') return `正在分析：${aiTrend.query}`
@@ -956,6 +956,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  aiTrend.dispose()
   window.removeEventListener('keydown', handleEscape)
   window.removeEventListener('resize', handleViewportResize)
   document.body.style.overflow = ''
@@ -1066,204 +1067,205 @@ onBeforeUnmount(() => {
 
         <div class="job-trend-view__ai-analysis-grid">
           <section
-          v-if="aiTrend.operations.length || aiChatReply"
-          class="job-trend-view__ai-chat"
-          aria-label="AI 对话窗口"
+            v-if="aiTrend.operations.length || aiChatReply"
+            class="job-trend-view__ai-chat"
+            aria-label="AI 对话窗口"
           >
-          <div class="job-trend-view__ai-chat-scroll">
-            <button
-              v-if="aiTrend.operations.length"
-              class="job-trend-view__ai-chat-duration"
-              type="button"
-              :aria-expanded="aiTrend.operationsExpanded"
-              @click="aiTrend.operationsExpanded = !aiTrend.operationsExpanded"
-            >
-              用时 {{ aiTrend.durationLabel }}
-              <span aria-hidden="true">{{ aiTrend.operationsExpanded ? '⌄' : '›' }}</span>
-            </button>
-            <div
-              v-if="aiTrend.operations.length && aiTrend.operationsExpanded"
-              class="job-trend-view__ai-chat-details"
-            >
-              <ol class="job-trend-view__ai-activity-list" aria-live="polite">
-                <li
-                  v-for="(operation, index) in aiTrend.operations"
-                  :key="`${index}-${operation.tool}`"
-                  :class="`is-${operation.status}`"
-                >
-                  <span class="job-trend-view__ai-activity-dot" aria-hidden="true"></span>
-                  <span class="job-trend-view__ai-activity-copy">
-                    <strong>{{ operation.tool }}</strong>
-                    <code v-if="operation.params">{{
-                      formatAITrendOperationParams(operation.params)
-                    }}</code>
-                  </span>
-                  <em>{{
-                    operation.status === 'failed'
-                      ? '失败'
-                      : operation.status === 'completed'
-                        ? '完成'
-                        : '进行中'
-                  }}</em>
-                </li>
-              </ol>
-            </div>
-            <Transition name="ai-chat-message" mode="out-in">
-              <div v-if="aiChatReply" :key="aiChatReply" class="job-trend-view__ai-chat-reply">
+            <div class="job-trend-view__ai-chat-scroll">
+              <button
+                v-if="aiTrend.operations.length"
+                class="job-trend-view__ai-chat-duration"
+                type="button"
+                :aria-expanded="aiTrend.operationsExpanded"
+                @click="aiTrend.operationsExpanded = !aiTrend.operationsExpanded"
+              >
+                用时 {{ aiTrend.durationLabel }}
+                <span aria-hidden="true">{{ aiTrend.operationsExpanded ? '⌄' : '›' }}</span>
+              </button>
+              <div
+                v-if="aiTrend.operations.length && aiTrend.operationsExpanded"
+                class="job-trend-view__ai-chat-details"
+              >
+                <ol class="job-trend-view__ai-activity-list" aria-live="polite">
+                  <li
+                    v-for="(operation, index) in aiTrend.operations"
+                    :key="`${index}-${operation.tool}`"
+                    :class="`is-${operation.status}`"
+                  >
+                    <span class="job-trend-view__ai-activity-dot" aria-hidden="true"></span>
+                    <span class="job-trend-view__ai-activity-copy">
+                      <strong>{{ operation.tool }}</strong>
+                      <code v-if="operation.params">{{
+                        formatAITrendOperationParams(operation.params)
+                      }}</code>
+                    </span>
+                    <em>{{
+                      operation.status === 'failed'
+                        ? '失败'
+                        : operation.status === 'completed'
+                          ? '完成'
+                          : '进行中'
+                    }}</em>
+                  </li>
+                </ol>
+              </div>
+              <div v-if="aiChatReply" class="job-trend-view__ai-chat-reply">
                 <p>{{ aiChatReply }}</p>
                 <p v-if="aiTrend.assistantMessageWarning">{{ aiTrend.assistantMessageWarning }}</p>
               </div>
-            </Transition>
-          </div>
+            </div>
           </section>
 
           <section v-if="aiTrend.draft" class="job-trend-view__ai-result" aria-label="AI 曲线草稿">
-          <header class="job-trend-view__ai-result-header">
-            <div>
-              <div class="job-trend-view__ai-result-kicker">{{ aiTrend.draftFromPreviousRequest ? '上次保留的草稿' : '待确认草稿' }}</div>
-              <h3>{{ aiTrend.draft.curves.length }} / 8 条曲线</h3>
-            </div>
-            <span
-              v-if="aiTrend.draft.status === 'stopped'"
-              class="job-trend-view__ai-result-state is-stopped"
-              >结果可能不完整</span
-            >
-            <span
-              v-else-if="aiTrend.draft.status === 'partial'"
-              class="job-trend-view__ai-result-state is-partial"
-              >部分结果</span
-            >
-          </header>
-          <div v-if="aiTrend.draftFromPreviousRequest" class="job-trend-view__ai-warnings">
-            <p>这是上次请求保留的草稿，与本次统计结果无关。</p>
-          </div>
-          <div v-if="aiTrend.draft.warnings?.length" class="job-trend-view__ai-warnings">
-            <p v-for="warning in aiTrend.draft.warnings" :key="warning">{{ warning }}</p>
-          </div>
-          <div v-if="aiTrend.draft.curves.length" class="job-trend-view__ai-curve-list">
-            <article
-              v-for="(curve, index) in aiTrend.draft.curves"
-              :key="`${curve.condition.dimension}-${curve.condition.value}-${curve.condition.includeSecondary}`"
-              class="job-trend-view__ai-curve-row"
-              :class="{ 'is-selected': curve.selected }"
-            >
-              <span
-                class="job-trend-view__ai-curve-line"
-                :style="{ '--ai-curve-color': aiCurveColor(index) }"
-                aria-hidden="true"
-              ></span>
-              <div class="job-trend-view__ai-curve-main">
-                <label
-                  class="job-trend-view__ai-check job-trend-view__ai-curve-name"
-                  :aria-label="`选择第 ${index + 1} 条曲线`"
-                >
-                  <input v-model="curve.selected" type="checkbox" />
-                  <span class="job-trend-view__ai-checkbox" aria-hidden="true"></span>
-                  <span
-                    class="job-trend-view__ai-curve-color"
-                    :style="{ '--ai-curve-color': aiCurveColor(index) }"
-                    aria-hidden="true"
-                  ></span>
-                </label>
-                <NSelect
-                  :value="curve.condition.dimension"
-                  :options="aiDimensionOptions"
-                  size="small"
-                  aria-label="修改统计维度"
-                  @update:value="updateAIDraftDimension(curve, $event)"
-                />
-                <div class="job-trend-view__ai-condition-cell">
-                  <TechnologyKeywordSelect
-                    v-if="curve.condition.dimension === 'technology'"
-                    :model-value="aiTechnologySelection(curve)"
-                    :options="filterOptions.technology_keywords"
-                    placeholder="选择技术关键词"
-                    @update:model-value="updateAIDraftTechnology(curve, $event)"
-                  />
-                  <NSelect
-                    v-else
-                    :value="curve.condition.value || null"
-                    :options="aiDraftValueOptions(curve)"
-                    size="small"
-                    filterable
-                    clearable
-                    aria-label="修改统计条件"
-                    placeholder="选择统计条件"
-                    @update:value="updateAIDraftValue(curve, $event)"
-                  />
-                  <NSelect
-                    v-if="curve.condition.dimension === 'job_family'"
-                    :value="curve.condition.includeSecondary ? 'secondary' : 'primary'"
-                    :options="[
-                      { label: '仅主岗位族', value: 'primary' },
-                      { label: '含副岗位族', value: 'secondary' },
-                    ]"
-                    size="small"
-                    aria-label="修改岗位族统计口径"
-                    @update:value="updateAIDraftSecondary(curve, $event === 'secondary')"
-                  />
-                  <NSelect
-                    v-else-if="curve.condition.operator"
-                    :value="curve.condition.operator"
-                    :options="comparisonOptions"
-                    size="small"
-                    aria-label="修改比较条件"
-                    @update:value="updateAIDraftOperator(curve, $event)"
-                  />
+            <header class="job-trend-view__ai-result-header">
+              <div>
+                <div class="job-trend-view__ai-result-kicker">
+                  {{ aiTrend.draftFromPreviousRequest ? '上次保留的草稿' : '待确认草稿' }}
                 </div>
-                <span
-                  class="job-trend-view__ai-match"
-                  :class="`is-${curve.match_status}`"
-                  :aria-label="aiMatchDescription(curve.match_status)"
-                  :data-tooltip="aiMatchDescription(curve.match_status)"
-                  role="img"
-                  tabindex="0"
-                  @blur="hideMatchTooltip"
-                  @focus="showMatchTooltip($event, aiMatchDescription(curve.match_status))"
-                  @mouseenter="showMatchTooltip($event, aiMatchDescription(curve.match_status))"
-                  @mouseleave="hideMatchTooltip"
-                >{{ aiMatchSymbol(curve.match_status) }}</span>
-                <button
-                  class="job-trend-view__ai-remove"
-                  type="button"
-                  aria-label="移除这条草稿曲线"
-                  @click="removeAIDraftCurve(index)"
-                >
-                  ×
-                </button>
+                <h3>{{ aiTrend.draft.curves.length }} / 8 条曲线</h3>
               </div>
-            </article>
-          </div>
-          <div v-else class="job-trend-view__ai-no-result">
-            <strong>还没有可用曲线</strong>
-            <span>可以换一个更具体的技术、项目或岗位族名称。</span>
-            <div>
-              <NButton size="small" @click="aiTrend.query = '哪些数据库正在被使用？'"
-                >哪些数据库正在被使用？</NButton
+              <span
+                v-if="aiTrend.draft.status === 'stopped'"
+                class="job-trend-view__ai-result-state is-stopped"
+                >结果可能不完整</span
               >
-              <NButton size="small" @click="aiTrend.query = '哪些项目的岗位最多？'"
-                >哪些项目的岗位最多？</NButton
+              <span
+                v-else-if="aiTrend.draft.status === 'partial'"
+                class="job-trend-view__ai-result-state is-partial"
+                >部分结果</span
               >
+            </header>
+            <div v-if="aiTrend.draftFromPreviousRequest" class="job-trend-view__ai-warnings">
+              <p>这是上次请求保留的草稿，与本次统计结果无关。</p>
             </div>
-          </div>
-          <footer v-if="aiTrend.draft.curves.length" class="job-trend-view__ai-result-actions">
-            <span>已选 {{ aiDraftSelectedCount }} 条 · 应用后仍可在右侧继续修改</span>
-            <div>
-              <NButton
-                size="small"
-                :disabled="!aiDraftCanApply"
-                @click="applyAITrendDraft('replace')"
-                >替换现有曲线</NButton
-              >
-              <NButton
-                size="small"
-                type="primary"
-                :disabled="!aiDraftCanApply"
-                @click="applyAITrendDraft('append')"
-                >添加到当前图表</NButton
-              >
+            <div v-if="aiTrend.draft.warnings?.length" class="job-trend-view__ai-warnings">
+              <p v-for="warning in aiTrend.draft.warnings" :key="warning">{{ warning }}</p>
             </div>
-          </footer>
+            <div v-if="aiTrend.draft.curves.length" class="job-trend-view__ai-curve-list">
+              <article
+                v-for="(curve, index) in aiTrend.draft.curves"
+                :key="`${curve.condition.dimension}-${curve.condition.value}-${curve.condition.includeSecondary}`"
+                class="job-trend-view__ai-curve-row"
+                :class="{ 'is-selected': curve.selected }"
+              >
+                <span
+                  class="job-trend-view__ai-curve-line"
+                  :style="{ '--ai-curve-color': aiCurveColor(index) }"
+                  aria-hidden="true"
+                ></span>
+                <div class="job-trend-view__ai-curve-main">
+                  <label
+                    class="job-trend-view__ai-check job-trend-view__ai-curve-name"
+                    :aria-label="`选择第 ${index + 1} 条曲线`"
+                  >
+                    <input v-model="curve.selected" type="checkbox" />
+                    <span class="job-trend-view__ai-checkbox" aria-hidden="true"></span>
+                    <span
+                      class="job-trend-view__ai-curve-color"
+                      :style="{ '--ai-curve-color': aiCurveColor(index) }"
+                      aria-hidden="true"
+                    ></span>
+                  </label>
+                  <NSelect
+                    :value="curve.condition.dimension"
+                    :options="aiDimensionOptions"
+                    size="small"
+                    aria-label="修改统计维度"
+                    @update:value="updateAIDraftDimension(curve, $event)"
+                  />
+                  <div class="job-trend-view__ai-condition-cell">
+                    <TechnologyKeywordSelect
+                      v-if="curve.condition.dimension === 'technology'"
+                      :model-value="aiTechnologySelection(curve)"
+                      :options="filterOptions.technology_keywords"
+                      placeholder="选择技术关键词"
+                      @update:model-value="updateAIDraftTechnology(curve, $event)"
+                    />
+                    <NSelect
+                      v-else
+                      :value="curve.condition.value || null"
+                      :options="aiDraftValueOptions(curve)"
+                      size="small"
+                      filterable
+                      clearable
+                      aria-label="修改统计条件"
+                      placeholder="选择统计条件"
+                      @update:value="updateAIDraftValue(curve, $event)"
+                    />
+                    <NSelect
+                      v-if="curve.condition.dimension === 'job_family'"
+                      :value="curve.condition.includeSecondary ? 'secondary' : 'primary'"
+                      :options="[
+                        { label: '仅主岗位族', value: 'primary' },
+                        { label: '含副岗位族', value: 'secondary' },
+                      ]"
+                      size="small"
+                      aria-label="修改岗位族统计口径"
+                      @update:value="updateAIDraftSecondary(curve, $event === 'secondary')"
+                    />
+                    <NSelect
+                      v-else-if="curve.condition.operator"
+                      :value="curve.condition.operator"
+                      :options="comparisonOptions"
+                      size="small"
+                      aria-label="修改比较条件"
+                      @update:value="updateAIDraftOperator(curve, $event)"
+                    />
+                  </div>
+                  <span
+                    class="job-trend-view__ai-match"
+                    :class="`is-${curve.match_status}`"
+                    :aria-label="aiMatchDescription(curve.match_status)"
+                    :data-tooltip="aiMatchDescription(curve.match_status)"
+                    role="img"
+                    tabindex="0"
+                    @blur="hideMatchTooltip"
+                    @focus="showMatchTooltip($event, aiMatchDescription(curve.match_status))"
+                    @mouseenter="showMatchTooltip($event, aiMatchDescription(curve.match_status))"
+                    @mouseleave="hideMatchTooltip"
+                    >{{ aiMatchSymbol(curve.match_status) }}</span
+                  >
+                  <button
+                    class="job-trend-view__ai-remove"
+                    type="button"
+                    aria-label="移除这条草稿曲线"
+                    @click="removeAIDraftCurve(index)"
+                  >
+                    ×
+                  </button>
+                </div>
+              </article>
+            </div>
+            <div v-else class="job-trend-view__ai-no-result">
+              <strong>还没有可用曲线</strong>
+              <span>可以换一个更具体的技术、项目或岗位族名称。</span>
+              <div>
+                <NButton size="small" @click="aiTrend.query = '哪些数据库正在被使用？'"
+                  >哪些数据库正在被使用？</NButton
+                >
+                <NButton size="small" @click="aiTrend.query = '哪些项目的岗位最多？'"
+                  >哪些项目的岗位最多？</NButton
+                >
+              </div>
+            </div>
+            <footer v-if="aiTrend.draft.curves.length" class="job-trend-view__ai-result-actions">
+              <span>已选 {{ aiDraftSelectedCount }} 条 · 应用后仍可在右侧继续修改</span>
+              <div>
+                <NButton
+                  size="small"
+                  :disabled="!aiDraftCanApply"
+                  @click="applyAITrendDraft('replace')"
+                  >替换现有曲线</NButton
+                >
+                <NButton
+                  size="small"
+                  type="primary"
+                  :disabled="!aiDraftCanApply"
+                  @click="applyAITrendDraft('append')"
+                  >添加到当前图表</NButton
+                >
+              </div>
+            </footer>
           </section>
         </div>
       </section>
@@ -2357,20 +2359,25 @@ onBeforeUnmount(() => {
 
 .job-trend-view__ai-activity-list {
   border-top: 1px solid var(--ai-rule);
+  box-sizing: border-box;
   display: grid;
   gap: 0;
   list-style: none;
   margin: 0;
-  max-height: 190px;
-  overflow: auto;
+  max-height: 260px;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 4px 13px;
+  width: 100%;
 }
 
 .job-trend-view__ai-activity-list li {
-  align-items: center;
+  align-items: flex-start;
   display: flex;
   gap: 9px;
   min-height: 32px;
+  min-width: 0;
 }
 .job-trend-view__ai-activity-dot {
   background: #9cb7bd;
@@ -2400,11 +2407,13 @@ onBeforeUnmount(() => {
 }
 .job-trend-view__ai-activity-copy code {
   color: var(--ai-muted);
+  flex: 1 1 100%;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 0.65rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .job-trend-view__ai-activity-list em {
   color: var(--ai-muted);
@@ -2417,6 +2426,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 0;
   height: 360px;
+  min-width: 0;
   overflow: hidden;
 }
 
@@ -2425,6 +2435,9 @@ onBeforeUnmount(() => {
   align-content: start;
   gap: 9px;
   height: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 0;
   scrollbar-width: thin;
@@ -2465,21 +2478,11 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
 }
 
-.ai-chat-message-enter-active,
-.ai-chat-message-leave-active {
-  transition: opacity 180ms ease, transform 180ms ease;
-}
-.ai-chat-message-enter-from {
-  opacity: 0;
-  transform: translateY(12px);
-}
-.ai-chat-message-leave-to {
-  opacity: 0;
-  transform: translateY(-8px);
-}
-
 .job-trend-view__ai-chat-details {
   margin-top: 2px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
 }
 
 .job-trend-view__ai-chat-duration {
@@ -2539,8 +2542,6 @@ onBeforeUnmount(() => {
 
 .job-trend-view__ai-chat-details .job-trend-view__ai-activity-list {
   border: 0;
-  max-height: none;
-  padding: 0;
 }
 
 .job-trend-view__ai-result {
