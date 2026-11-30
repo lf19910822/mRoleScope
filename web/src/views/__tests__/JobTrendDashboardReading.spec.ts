@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { NSelect } from 'naive-ui'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('vue-echarts', async () => {
@@ -50,6 +50,177 @@ afterEach(() => {
 })
 
 describe('JobTrendView observation ledger', () => {
+  it.each([1024, 390])(
+    'keeps the streamed AI reply element mounted while its text grows at %ipx',
+    async (viewportWidth) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: viewportWidth })
+      const aiTrend = reactive({
+        assistantMessage: '甲',
+        displayedAssistantMessage: '甲',
+        assistantMessageWarning: '',
+        draft: undefined,
+        draftFromPreviousRequest: false,
+        durationLabel: '0秒',
+        error: '',
+        operations: [],
+        operationsExpanded: false,
+        query: '哪些项目的岗位最多？',
+        status: 'success' as const,
+        dispose: () => undefined,
+        stop: () => undefined,
+        submit: async () => undefined,
+        applySelected: () => undefined,
+      })
+      vi.doMock('@/lib/ai-trend-draft-state', () => ({
+        createAITrendDraftState: () => aiTrend,
+      }))
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          if (String(input) === '/api/v1/jobs/filter-options') {
+            return new Response(JSON.stringify(filterOptions))
+          }
+          throw new Error(`unexpected request ${String(input)}`)
+        }),
+      )
+      const wrapper = await mountTrendView()
+      await flushPromises()
+
+      const firstReply = wrapper.get('.job-trend-view__ai-chat-reply').element
+      aiTrend.assistantMessage = '甲乙'
+      aiTrend.displayedAssistantMessage = '甲乙'
+      await nextTick()
+
+      expect(wrapper.get('.job-trend-view__ai-chat-reply').element).toBe(firstReply)
+      expect(wrapper.get('.job-trend-view__ai-chat-reply').text()).toBe('甲乙')
+
+      wrapper.unmount()
+    },
+  )
+
+  it.each([1024, 390])(
+    'releases the activity list for the first streamed summary text at %ipx',
+    async (viewportWidth) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: viewportWidth })
+      const aiTrend = reactive({
+        assistantMessage: '',
+        displayedAssistantMessage: '',
+        assistantMessageWarning: '',
+        draft: undefined,
+        draftFromPreviousRequest: false,
+        durationLabel: '0秒',
+        error: '',
+        operations: [
+          {
+            tool: 'rank_trend_values',
+            params: {
+              dimension: 'project',
+              metric: 'avg_daily_active_positions',
+              long_value: 'this-parameter-must-stay-within-the-chat-panel-width',
+            },
+            status: 'completed',
+          },
+        ],
+        operationsExpanded: true,
+        query: '哪些项目的岗位最多？',
+        status: 'success' as const,
+        dispose: () => undefined,
+        stop: () => undefined,
+        submit: async () => undefined,
+        applySelected: () => undefined,
+      })
+      vi.doMock('@/lib/ai-trend-draft-state', () => ({
+        createAITrendDraftState: () => aiTrend,
+      }))
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          if (String(input) === '/api/v1/jobs/filter-options') {
+            return new Response(JSON.stringify(filterOptions))
+          }
+          throw new Error(`unexpected request ${String(input)}`)
+        }),
+      )
+      const wrapper = await mountTrendView()
+      await flushPromises()
+
+      expect(wrapper.get('.job-trend-view__ai-activity-list code').text()).toContain(
+        'this-parameter-must-stay-within-the-chat-panel-width',
+      )
+
+      aiTrend.assistantMessage = '过去一个月，岗位最多的项目是 Varsapura。'
+      aiTrend.displayedAssistantMessage = aiTrend.assistantMessage
+      aiTrend.operationsExpanded = false
+      await nextTick()
+
+      expect(wrapper.find('.job-trend-view__ai-activity-list').exists()).toBe(false)
+      expect(wrapper.get('.job-trend-view__ai-chat-reply').text()).toContain('Varsapura')
+
+      wrapper.unmount()
+    },
+  )
+
+  it.each([1024, 390])(
+    'shows the pending draft while a streamed summary is still visible at %ipx',
+    async (viewportWidth) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: viewportWidth })
+      const aiTrend = reactive({
+        assistantMessage: '过去一个月，岗位最多的项目是 Varsapura。',
+        displayedAssistantMessage: '过去一个月，岗位最多的项目是 Varsapura。',
+        assistantMessageWarning: '',
+        draft: {
+          contract_version: 'ai-trend-draft-v1',
+          status: 'complete',
+          curves: [
+            {
+              condition: {
+                dimension: 'project',
+                value: 'game.varsapura',
+                includeSecondary: false,
+                operator: '',
+              },
+              label: 'Varsapura',
+              match_status: 'exact',
+              reason: '按最近一个月平均每日活跃岗位数排序。',
+              selected: true,
+              sub_query_ids: ['projects'],
+            },
+          ],
+        },
+        draftFromPreviousRequest: false,
+        durationLabel: '0秒',
+        error: '',
+        operations: [],
+        operationsExpanded: false,
+        query: '哪些项目的岗位最多？',
+        status: 'running' as const,
+        dispose: () => undefined,
+        stop: () => undefined,
+        submit: async () => undefined,
+        applySelected: () => undefined,
+      })
+      vi.doMock('@/lib/ai-trend-draft-state', () => ({
+        createAITrendDraftState: () => aiTrend,
+      }))
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          if (String(input) === '/api/v1/jobs/filter-options') {
+            return new Response(JSON.stringify(filterOptions))
+          }
+          throw new Error(`unexpected request ${String(input)}`)
+        }),
+      )
+      const wrapper = await mountTrendView()
+      await flushPromises()
+
+      expect(wrapper.get('.job-trend-view__ai-chat-reply').text()).toContain('Varsapura')
+      expect(wrapper.get('[aria-label="AI 曲线草稿"]').text()).toContain('1 / 8 条曲线')
+
+      wrapper.unmount()
+    },
+  )
+
   it('offers one first-curve action, then creates and exposes the first draft configuration', async () => {
     vi.stubGlobal(
       'fetch',
@@ -101,7 +272,9 @@ describe('JobTrendView observation ledger', () => {
     await wrapper.get('[data-testid="close-trend-configuration"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="trend-configuration-backdrop"]').exists()).toBe(false)
-    expect(document.activeElement).toBe(wrapper.get('[data-testid="open-trend-configuration"]').element)
+    expect(document.activeElement).toBe(
+      wrapper.get('[data-testid="open-trend-configuration"]').element,
+    )
 
     await wrapper.get('[data-testid="open-trend-configuration"]').trigger('click')
     await nextTick()

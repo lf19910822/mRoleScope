@@ -5,6 +5,7 @@ import {
   jobHistoryPath,
   jobListPath,
   jobTrendDrilldownPath,
+  jobTrendEventsPath,
   jobTrendPath,
 } from '../jd-api'
 import type { TrendRequest } from '@/lib/job-trend-dashboard-state'
@@ -75,6 +76,35 @@ describe('JD browser list request', () => {
       'value',
       'include_secondary',
     ])
+  })
+
+  it('defaults an omitted job-family scope to primary-only in every trend request path', () => {
+    const request = {
+      condition: {
+        dimension: 'job_family',
+        operator: '',
+        value: 'backend',
+      },
+      range: 'quarter',
+    } as unknown as TrendRequest
+
+    const trend = new URL(jobTrendPath(request), 'https://jd-observatory.invalid')
+    const events = new URL(jobTrendEventsPath(request), 'https://jd-observatory.invalid')
+    const drilldown = new URL(
+      jobTrendDrilldownPath({
+        condition: request.condition,
+        count: 1,
+        date: '2026-11-30',
+        page: 1,
+        pageSize: 20,
+        title: '',
+      }),
+      'https://jd-observatory.invalid',
+    )
+
+    expect(trend.searchParams.get('include_secondary')).toBe('false')
+    expect(events.searchParams.get('include_secondary')).toBe('false')
+    expect(drilldown.searchParams.get('include_secondary')).toBe('false')
   })
 
   it('sends an inclusive custom historical range without internal snapshot selectors', () => {

@@ -15,6 +15,7 @@ export interface AITrendOperation {
 
 export interface AITrendDraftState {
   assistantMessage: string
+  displayedAssistantMessage: string
   assistantMessageWarning: string
   draft?: AITrendDraft
   draftFromPreviousRequest: boolean
@@ -24,10 +25,25 @@ export interface AITrendDraftState {
   operationsExpanded: boolean
   query: string
   status: 'idle' | 'running' | 'success' | 'partial' | 'failure' | 'stopped'
+  dispose(): void
   stop(): void
   submit(query?: string): Promise<void>
   applySelected(apply: (condition: TrendCondition) => void): void
 }
+
+export interface AITrendDraftStateOptions {
+  requestFrame?: (callback: FrameRequestCallback) => number
+  cancelFrame?: (handle: number) => void
+}
+
+type GraphemeSegmenter = {
+  segment(value: string): Iterable<{ segment: string }>
+}
+
+type GraphemeSegmenterConstructor = new (
+  locales?: string | string[],
+  options?: { granularity: 'grapheme' },
+) => GraphemeSegmenter
 
 function formatElapsed(milliseconds: number): string {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000))
@@ -38,9 +54,36 @@ function formatElapsed(milliseconds: number): string {
   return `${Math.floor(minutes / 60)}小时${minutes % 60}分`
 }
 
-export function createAITrendDraftState(): AITrendDraftState {
+function splitGraphemes(value: string): string[] {
+  const Segmenter = (Intl as unknown as { Segmenter?: GraphemeSegmenterConstructor }).Segmenter
+  if (Segmenter) {
+    return Array.from(
+      new Segmenter(undefined, { granularity: 'grapheme' }).segment(value),
+      ({ segment }) => segment,
+    )
+  }
+  return Array.from(value)
+}
+
+function normalizeAITrendDraft(draft: AITrendDraft): AITrendDraft {
+  return {
+    ...draft,
+    curves: draft.curves.map((curve) => ({
+      ...curve,
+      condition: {
+        ...curve.condition,
+        includeSecondary: curve.condition.includeSecondary === true,
+      },
+    })),
+  }
+}
+
+export function createAITrendDraftState(
+  options: AITrendDraftStateOptions = {},
+): AITrendDraftState {
   const state = reactive<AITrendDraftState>({
     assistantMessage: '',
+    displayedAssistantMessage: '',
     assistantMessageWarning: '',
     draftFromPreviousRequest: false,
     durationLabel: '0秒',
@@ -49,6 +92,7 @@ export function createAITrendDraftState(): AITrendDraftState {
     operationsExpanded: false,
     query: '',
     status: 'idle',
+    dispose: () => undefined,
     stop: () => undefined,
     submit: async () => undefined,
     applySelected: () => undefined,
@@ -57,6 +101,10 @@ export function createAITrendDraftState(): AITrendDraftState {
   let requestID = 0
   let durationTimer: number | undefined
   let startedAt = 0
+  let displayFrame: number | undefined
+  let displayQueue: string[] = []
+  const requestFrame = options.requestFrame ?? window.requestAnimationFrame.bind(window)
+  const cancelFrame = options.cancelFrame ?? window.cancelAnimationFrame.bind(window)
 
   const stopDurationTimer = () => {
     if (durationTimer !== undefined) window.clearInterval(durationTimer)
@@ -64,10 +112,38 @@ export function createAITrendDraftState(): AITrendDraftState {
     if (startedAt > 0) state.durationLabel = formatElapsed(Date.now() - startedAt)
   }
 
+  const discardAssistantMessageDisplay = () => {
+    if (displayFrame !== undefined) cancelFrame(displayFrame)
+    displayFrame = undefined
+    displayQueue = []
+  }
+
+  const scheduleAssistantMessageDisplay = (currentRequest: number) => {
+    if (displayFrame !== undefined || displayQueue.length === 0) return
+    displayFrame = requestFrame(() => {
+      displayFrame = undefined
+      if (currentRequest !== requestID) return
+      const next = displayQueue.shift()
+      if (next !== undefined) state.displayedAssistantMessage += next
+      scheduleAssistantMessageDisplay(currentRequest)
+    })
+  }
+
+  const enqueueAssistantMessageDisplay = (delta: string, currentRequest: number) => {
+    displayQueue.push(...splitGraphemes(delta))
+    scheduleAssistantMessageDisplay(currentRequest)
+  }
+
   state.stop = () => {
+    discardAssistantMessageDisplay()
     controller?.abort()
     controller = undefined
     if (state.status === 'running') state.status = 'stopped'
+  }
+
+  state.dispose = () => {
+    state.stop()
+    stopDurationTimer()
   }
 
   state.submit = async (query = state.query) => {
@@ -75,6 +151,7 @@ export function createAITrendDraftState(): AITrendDraftState {
     if (normalized === '' || state.status === 'running') return
     const currentRequest = ++requestID
     controller?.abort()
+    discardAssistantMessageDisplay()
     const requestController = new AbortController()
     controller = requestController
     state.query = normalized
@@ -87,6 +164,7 @@ export function createAITrendDraftState(): AITrendDraftState {
     state.operationsExpanded = true
     state.error = ''
     state.assistantMessage = ''
+    state.displayedAssistantMessage = ''
     state.assistantMessageWarning = ''
     const previousDraft = state.draft
     state.draftFromPreviousRequest = !!previousDraft
@@ -121,11 +199,18 @@ export function createAITrendDraftState(): AITrendDraftState {
             state.operations.push({ tool: event.tool, params: event.params, status })
           }
         }
-        if (event.type === 'draft' && event.draft && (event.draft.curves.length > 0 || !previousDraft)) {
-          nextDraft = event.draft
+        if (event.type === 'draft' && event.draft) {
+          const draft = normalizeAITrendDraft(event.draft)
+          if (draft.curves.length === 0 && previousDraft) return
+          nextDraft = draft
+          state.draft = draft
+          state.draftFromPreviousRequest = false
         }
         if (event.type === 'assistant_message' && event.delta) {
+          const isFirstSummaryDelta = state.assistantMessage === ''
           state.assistantMessage += event.delta
+          if (isFirstSummaryDelta) state.operationsExpanded = false
+          enqueueAssistantMessageDisplay(event.delta, currentRequest)
         }
         if (event.type === 'done') {
           if (
@@ -145,6 +230,7 @@ export function createAITrendDraftState(): AITrendDraftState {
           } else {
             state.status = 'failure'
             state.error = event.error?.message ?? '分析失败'
+            discardAssistantMessageDisplay()
             restoreDraft()
           }
         }
@@ -164,6 +250,7 @@ export function createAITrendDraftState(): AITrendDraftState {
       } else {
         state.status = 'failure'
         state.error = error instanceof Error ? error.message : '分析失败'
+        discardAssistantMessageDisplay()
         restoreDraft()
         markIncomplete()
       }

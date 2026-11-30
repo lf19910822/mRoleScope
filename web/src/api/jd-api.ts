@@ -335,6 +335,10 @@ export function getFilterOptions(): Promise<FilterOptionsResponse> {
   return getJSON<FilterOptionsResponse>('/api/v1/jobs/filter-options')
 }
 
+function includeSecondaryQueryValue(condition: TrendRequest['condition']): string {
+  return condition.includeSecondary === true ? 'true' : 'false'
+}
+
 export function jobTrendPath(query: TrendRequest): string {
   const parameters = new URLSearchParams()
   parameters.set('range', query.range)
@@ -346,7 +350,7 @@ export function jobTrendPath(query: TrendRequest): string {
   }
   if (query.condition.operator) parameters.set('operator', query.condition.operator)
   if (query.condition.dimension === 'job_family') {
-    parameters.set('include_secondary', String(query.condition.includeSecondary))
+    parameters.set('include_secondary', includeSecondaryQueryValue(query.condition))
   }
   return `/api/v1/job-trends?${parameters.toString()}`
 }
@@ -363,7 +367,9 @@ export function jobTrendEventsPath(query: TrendRequest): string {
     ...(query.range === 'custom' && query.startDate ? { start_date: query.startDate } : {}),
     ...(query.range === 'custom' && query.endDate ? { end_date: query.endDate } : {}),
     ...(query.condition.operator ? { operator: query.condition.operator } : {}),
-    ...(query.condition.dimension === 'job_family' ? { include_secondary: String(query.condition.includeSecondary) } : {}),
+    ...(query.condition.dimension === 'job_family'
+      ? { include_secondary: includeSecondaryQueryValue(query.condition) }
+      : {}),
   }).toString()}`
 }
 
@@ -385,7 +391,7 @@ export function jobTrendDrilldownPath(query: TrendDrilldownRequest): string {
   parameters.set('value', query.condition.value)
   if (query.condition.operator) parameters.set('operator', query.condition.operator)
   if (query.condition.dimension === 'job_family') {
-    parameters.set('include_secondary', String(query.condition.includeSecondary))
+    parameters.set('include_secondary', includeSecondaryQueryValue(query.condition))
   }
   if (query.event) {
     parameters.set('event', query.event)
