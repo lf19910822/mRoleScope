@@ -134,6 +134,52 @@ func TestTrendToolPlanningScopeScenarios(t *testing.T) {
 	})
 }
 
+func TestTrendRunnerRankedProjectsCanDirectlyBuildDraft(t *testing.T) {
+	options := jdserving.FilterOptionsResponse{Projects: []jdserving.FilterOption{
+		{Value: "alpha", Label: "Alpha"},
+		{Value: "beta", Label: "Beta"},
+		{Value: "gamma", Label: "Gamma"},
+	}}
+	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		{ToolCalls: []ToolCall{{
+			ID:     "project-rank",
+			Name:   ToolRankTrendValues,
+			Params: []byte(`{"dimension":"project","range":"month","metric":"avg_daily_active_jobs","limit":8,"sub_query_id":"proj_top8_monthly"}`),
+		}}},
+		{Intent: toolIntentJSON("proj_top8_monthly", DimensionProject, []string{"*"}, 8)},
+	}}
+	runner, err := NewTrendRunner(provider, runnerOptionsReader{options: options}, runnerProjectSummaryReader{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var draft *Draft
+	tools := make([]string, 0)
+	err = runner.Run(context.Background(), "哪些项目的岗位最多？", func(event StreamEvent) error {
+		if event.Type == StreamEventDraft {
+			draft = event.Draft
+		}
+		if event.Type == StreamEventOperation && event.Status == StreamRunning && event.Tool != string(ToolAnalyzeIntent) {
+			tools = append(tools, event.Tool)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ranked projects should build a draft without a redundant summary call: %v", err)
+	}
+	if draft == nil || len(draft.Curves) != 3 {
+		t.Fatalf("draft = %#v", draft)
+	}
+	for index, value := range []string{"alpha", "beta", "gamma"} {
+		if draft.Curves[index].Condition.Value != value {
+			t.Fatalf("curve %d = %#v, want value %q", index, draft.Curves[index], value)
+		}
+	}
+	if !containsTool(tools, string(ToolRankTrendValues)) || !containsTool(tools, string(ToolBatchValidateDraft)) || containsTool(tools, string(ToolBatchTrendSummary)) {
+		t.Fatalf("tools = %v", tools)
+	}
+}
+
 func TestTrendRunnerDebugTraceIncludesIntentDraftAndToolExchange(t *testing.T) {
 	provider := &scriptedToolProvider{turns: []IntentToolTurn{
 		{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"go","range":"month"}]`)}}},
