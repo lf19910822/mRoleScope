@@ -94,6 +94,14 @@
   OpenSpec strict validation, and desktop/390px visual checks against the
   private localhost preview.
 
+## 7. Compact sort disclosure
+
+- [x] 7.1 Remove the titled, bordered sort card while retaining the existing
+  ordered-sort controls, and make the disclosure visually match `更多条件`.
+- [x] 7.2 Add a DOM regression for the direct disclosure structure, then run
+  the focused frontend test, type check, build, strict OpenSpec validation,
+  and `git diff --check`.
+
 ## Workflow follow-up
 
 - Review the completed change before deployment.

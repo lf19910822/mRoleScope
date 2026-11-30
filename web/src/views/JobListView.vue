@@ -689,104 +689,95 @@ onMounted(() => {
               :open="listState.sortRules.length > 0"
             >
               <summary>排序</summary>
-              <section class="sort-panel" aria-label="排序优先级">
-                <div class="sort-panel__heading">
-                  <div>
-                    <p class="section-kicker">排序方案</p>
-                    <h3>排序</h3>
-                  </div>
-                </div>
-                <ol v-if="draft.sortRules.length" class="sort-rule-list">
-                  <li
-                    v-for="(rule, index) in draft.sortRules"
-                    :key="rule"
-                    :data-testid="`sort-rule-${index + 1}`"
-                    class="sort-rule"
-                  >
-                    <span class="sort-rule__priority">{{ index + 1 }}</span>
-                    <label>
-                      <span>排序种类</span>
-                      <div :data-testid="`sort-kind-${index + 1}`">
-                        <NSelect
-                          :value="sortRuleParts(rule).kind"
-                          :consistent-menu-width="false"
-                          :menu-props="queryConsoleSelectMenuProps"
-                          :options="sortKindOptionsForRule(index)"
-                          :aria-label="`第 ${index + 1} 项排序种类`"
-                          @update:value="updateSortRuleKind(index, $event as SortKind)"
-                        />
-                      </div>
-                    </label>
-                    <label>
-                      <span>排序方式</span>
-                      <div :data-testid="`sort-direction-${index + 1}`">
-                        <NSelect
-                          :value="sortRuleParts(rule).direction"
-                          :consistent-menu-width="false"
-                          :menu-props="queryConsoleSelectMenuProps"
-                          :options="sortDirectionOptions[sortRuleParts(rule).kind]"
-                          :aria-label="`第 ${index + 1} 项排序方式`"
-                          @update:value="updateSortRuleDirection(index, $event as SortDirection)"
-                        />
-                      </div>
-                    </label>
-                    <div class="sort-rule__actions">
-                      <NButton
-                        size="small"
-                        tertiary
-                        :data-testid="`move-sort-rule-up-${index + 1}`"
-                        :disabled="index === 0"
-                        @click="moveSortRule(index, -1)"
-                        >上移</NButton
-                      >
-                      <NButton
-                        size="small"
-                        tertiary
-                        :data-testid="`move-sort-rule-down-${index + 1}`"
-                        :disabled="index === draft.sortRules.length - 1"
-                        @click="moveSortRule(index, 1)"
-                        >下移</NButton
-                      >
-                      <NButton size="small" tertiary @click="removeSortRule(index)">移除</NButton>
-                    </div>
-                  </li>
-                </ol>
-                <div
-                  v-if="draft.sortRules.length < maximumSortRules"
-                  class="sort-rule-add"
-                  data-testid="sort-rule-add"
+              <ol v-if="draft.sortRules.length" class="sort-rule-list" aria-label="排序优先级">
+                <li
+                  v-for="(rule, index) in draft.sortRules"
+                  :key="rule"
+                  :data-testid="`sort-rule-${index + 1}`"
+                  class="sort-rule"
                 >
                   <label>
                     <span>排序种类</span>
-                    <NSelect
-                      v-model:value="sortKindToAdd"
-                      :consistent-menu-width="false"
-                      :menu-props="queryConsoleSelectMenuProps"
-                      :options="availableSortKindOptions"
-                      clearable
-                      placeholder="选择种类"
-                    />
+                    <div :data-testid="`sort-kind-${index + 1}`">
+                      <NSelect
+                        :value="sortRuleParts(rule).kind"
+                        :consistent-menu-width="false"
+                        :menu-props="queryConsoleSelectMenuProps"
+                        :options="sortKindOptionsForRule(index)"
+                        :aria-label="`第 ${index + 1} 项排序种类`"
+                        @update:value="updateSortRuleKind(index, $event as SortKind)"
+                      />
+                    </div>
                   </label>
                   <label>
                     <span>排序方式</span>
-                    <NSelect
-                      v-model:value="sortDirectionToAdd"
-                      :disabled="sortKindToAdd === null"
-                      :consistent-menu-width="false"
-                      :menu-props="queryConsoleSelectMenuProps"
-                      :options="sortKindToAdd === null ? [] : sortDirectionOptions[sortKindToAdd]"
-                      clearable
-                      placeholder="选择方式"
-                    />
+                    <div :data-testid="`sort-direction-${index + 1}`">
+                      <NSelect
+                        :value="sortRuleParts(rule).direction"
+                        :consistent-menu-width="false"
+                        :menu-props="queryConsoleSelectMenuProps"
+                        :options="sortDirectionOptions[sortRuleParts(rule).kind]"
+                        :aria-label="`第 ${index + 1} 项排序方式`"
+                        @update:value="updateSortRuleDirection(index, $event as SortDirection)"
+                      />
+                    </div>
                   </label>
-                  <NButton
-                    secondary
-                    :disabled="sortKindToAdd === null || sortDirectionToAdd === null"
-                    @click="addSortRule"
-                    >添加排序</NButton
-                  >
-                </div>
-              </section>
+                  <div class="sort-rule__actions">
+                    <NButton
+                      size="small"
+                      tertiary
+                      :data-testid="`move-sort-rule-up-${index + 1}`"
+                      :disabled="index === 0"
+                      @click="moveSortRule(index, -1)"
+                      >上移</NButton
+                    >
+                    <NButton
+                      size="small"
+                      tertiary
+                      :data-testid="`move-sort-rule-down-${index + 1}`"
+                      :disabled="index === draft.sortRules.length - 1"
+                      @click="moveSortRule(index, 1)"
+                      >下移</NButton
+                    >
+                    <NButton size="small" tertiary @click="removeSortRule(index)">移除</NButton>
+                  </div>
+                </li>
+              </ol>
+              <div
+                v-if="draft.sortRules.length < maximumSortRules"
+                class="sort-rule-add"
+                data-testid="sort-rule-add"
+              >
+                <label>
+                  <span>排序种类</span>
+                  <NSelect
+                    v-model:value="sortKindToAdd"
+                    :consistent-menu-width="false"
+                    :menu-props="queryConsoleSelectMenuProps"
+                    :options="availableSortKindOptions"
+                    clearable
+                    placeholder="选择种类"
+                  />
+                </label>
+                <label>
+                  <span>排序方式</span>
+                  <NSelect
+                    v-model:value="sortDirectionToAdd"
+                    :disabled="sortKindToAdd === null"
+                    :consistent-menu-width="false"
+                    :menu-props="queryConsoleSelectMenuProps"
+                    :options="sortKindToAdd === null ? [] : sortDirectionOptions[sortKindToAdd]"
+                    clearable
+                    placeholder="选择方式"
+                  />
+                </label>
+                <NButton
+                  secondary
+                  :disabled="sortKindToAdd === null || sortDirectionToAdd === null"
+                  @click="addSortRule"
+                  >添加排序</NButton
+                >
+              </div>
             </details>
           </div>
           <div class="filter-actions">
@@ -1120,40 +1111,19 @@ p {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.sort-panel {
-  background: linear-gradient(145deg, #edf8fb 0%, #f8fcfe 72%);
-  border: 1px solid #cfe4eb;
-  border-radius: 14px;
-  min-height: 100%;
-  padding: 18px;
-}
-
-.sort-panel__heading {
-  align-items: start;
-  display: flex;
-  gap: 12px;
-  justify-content: space-between;
-}
-
-.sort-panel h3 {
-  color: #17323d;
-  font-size: 1rem;
-  margin: 0;
-}
-
 .sort-rule-list {
   display: grid;
-  gap: 8px;
+  gap: 10px;
   list-style: none;
-  margin: 0 0 10px;
+  margin: 0;
   padding: 0;
 }
 
 .sort-rule {
   align-items: center;
   display: grid;
-  gap: 9px;
-  grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .sort-rule > label,
@@ -1166,40 +1136,25 @@ p {
   letter-spacing: 0.02em;
 }
 
-.sort-rule__priority {
-  align-items: center;
-  background: #007bab;
-  border-radius: 50%;
-  color: #fff;
-  display: inline-flex;
-  font-size: 0.74rem;
-  font-weight: 700;
-  height: 22px;
-  justify-content: center;
-  width: 22px;
-}
-
 .sort-rule__actions,
 .sort-rule-add {
   align-items: center;
-  display: flex;
-  gap: 6px;
+  gap: 8px;
 }
 
 .sort-rule__actions {
-  grid-column: 2 / -1;
-  justify-content: flex-end;
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-start;
 }
 
 .sort-rule-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   align-items: end;
-  border-top: 1px solid #d7e8ee;
-  margin-top: 14px;
-  padding-top: 14px;
 }
 
 .sort-rule-add > label {
-  flex: 1;
   min-width: 0;
 }
 
@@ -1401,10 +1356,6 @@ p {
   .filter-layout {
     grid-template-columns: 1fr;
   }
-
-  .sort-panel {
-    min-height: auto;
-  }
 }
 
 @media (max-width: 620px) {
@@ -1433,18 +1384,15 @@ p {
   }
   .sort-rule {
     align-items: stretch;
-    grid-template-columns: 24px minmax(0, 1fr);
-  }
-  .sort-rule > label:last-of-type {
-    grid-column: 2;
+    grid-template-columns: 1fr;
   }
   .sort-rule__actions {
-    grid-column: 2;
+    grid-column: auto;
     flex-wrap: wrap;
   }
   .sort-rule-add {
     align-items: stretch;
-    flex-direction: column;
+    grid-template-columns: 1fr;
   }
   .result-heading,
   .job-card {
@@ -1612,10 +1560,9 @@ p {
   margin-bottom: 5px;
 }
 
-.query-console .sort-panel {
-  margin-top: 12px;
-  min-height: 0;
-  padding: 12px;
+.query-console .sort-disclosure[open] .sort-rule-list,
+.query-console .sort-disclosure[open] .sort-rule-add {
+  margin-top: 11px;
 }
 
 .query-console .filter-actions {

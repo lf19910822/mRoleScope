@@ -575,6 +575,31 @@ describe('JD list filters', () => {
     wrapper.unmount()
   })
 
+  it('keeps sorting as a direct disclosure instead of a nested sort card', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === '/api/v1/jobs/filter-options') {
+          return new Response(JSON.stringify(filterOptionsResponse))
+        }
+        return new Response(JSON.stringify(queryCanvasListResponse))
+      }),
+    )
+    const router = createJDRouter(createMemoryHistory())
+    await router.push({ name: 'jobs' })
+    await router.isReady()
+    const wrapper = mount(JobListView, { global: { plugins: [router] } })
+    await flushPromises()
+
+    const sorting = wrapper.get('[data-testid="sort-disclosure"]')
+    expect(sorting.find('.sort-panel').exists()).toBe(false)
+    expect(sorting.text()).not.toContain('排序方案')
+    expect(sorting.get('[data-testid="sort-rule-add"]').text()).toContain('排序种类')
+    expect(sorting.get('[data-testid="sort-rule-add"]').text()).toContain('排序方式')
+
+    wrapper.unmount()
+  })
+
   it('uses a compact workbench context instead of a decorative landing-page masthead', async () => {
     vi.stubGlobal(
       'fetch',

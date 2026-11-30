@@ -145,15 +145,16 @@ from the database's incidental current values. The API retains zero as a
 compatible input for pre-existing shared links, but the browser never offers
 it as a new selection.
 
-The sort-builder UI presents every selected rule as a priority label followed
-by separate `排序种类` and `排序方式` selects, plus accessible move-earlier,
-move-later, and removal controls. It permits at most four rules. The add row
-uses the same two selectors. Changing a kind retains the chosen direction
-unless that direction has no meaning for that kind. A kind already present in
-another rule cannot be selected. The list view uses a quieter two-surface
-composition: a concise search heading, a filter card with grouped fields, and
-a visually distinct sort card. It keeps Ocean Breeze colours and keyboard
-focus but removes system-explanatory copy and the dense threshold-button row.
+The sort-builder UI presents every selected rule as separate `排序种类` and
+`排序方式` selects, plus accessible move-earlier, move-later, and removal
+controls. It permits at most four rules. The add row uses the same two
+selectors. Changing a kind retains the chosen direction unless that direction
+has no meaning for that kind. A kind already present in another rule cannot be
+selected. Sorting shares the same lightweight disclosure grammar as `更多条件`:
+opening it exposes direct controls and the add action, not another titled card,
+background treatment, or enclosing border. The list view keeps Ocean Breeze
+colours and keyboard focus but removes system-explanatory copy and the dense
+threshold-button row.
 
 Pagination remains offset based. The browser serializes `page` and
 `page_size`, displays numbered page controls, lets the visitor choose a
