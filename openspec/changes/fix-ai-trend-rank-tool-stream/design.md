@@ -28,3 +28,9 @@ Qwen provider 必须与工具会话守卫使用相同的趋势证据定义。成
 回归测试应覆盖 Qwen 在成功排名工具后进入严格最终 JSON 阶段，以及工具循环接收带有
 项目 `include_secondary` 的最终 Agent 响应时直接生成排名 Draft、没有额外摘要调用或
 纠错轮次。
+
+模型有时会把排名工具的 `sub_query_id` 复制进最终 Intent 子问题。该字段在最终 Intent
+中与 `id` 重复且没有额外语义，因此模型专用 JSON 规范化会仅在根 Intent 或
+`trend_intent` 的 `sub_queries` 项中删除它，再交给严格解码；其他未知字段仍由严格
+解码拒绝。提示词明确该字段只可用于工具调用。回归测试覆盖成功项目排名后携带这一
+冗余字段仍可产生 Draft，同时证明正式 `DecodeAgentResponse` 继续拒绝它。

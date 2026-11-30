@@ -14,6 +14,11 @@
 `include_secondary`。该字段对项目、技术和地点没有语义，但当前通用 Agent Schema
 允许它，严格契约随后会拒绝整个 Intent，浪费纠错轮次后仍无法生成草稿。
 
+修复上述字段后，同一次真实验收显示另一种工具参数泄漏：模型将
+`rank_trend_values` 的 `sub_query_id` 复制到最终 Intent 的子问题中。最终 Intent 已以
+`id` 表示该标识，`sub_query_id` 只属于工具参数；严格解码正确拒绝它，但重复纠错后仍
+会阻断草稿生成。
+
 ## What Changes
 
 - 将 `rank_trend_values` 加入安全工具白名单。
@@ -27,6 +32,8 @@
 - 在模型输入边界丢弃非岗位族 `include_secondary` 的无语义值，同时保留正式
   `DecodeAgentResponse` 对该无效组合的严格拒绝。
 - 增加真实工具循环下“项目排名后携带无语义副岗位族开关”仍可生成 Draft 的回归测试。
+- 明确 `sub_query_id` 仅属于排名工具，并在模型输入边界移除最终 Intent 中该冗余字段；
+  对外契约仍拒绝任意未知字段。
 
 ## Impact
 

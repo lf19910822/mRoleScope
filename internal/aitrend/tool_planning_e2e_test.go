@@ -237,6 +237,41 @@ func TestTrendRunnerRankedProjectsIgnoresUnrelatedSecondaryOption(t *testing.T) 
 	}
 }
 
+func TestTrendRunnerRankedProjectsIgnoresRedundantToolSubQueryID(t *testing.T) {
+	options := jdserving.FilterOptionsResponse{Projects: []jdserving.FilterOption{
+		{Value: "alpha", Label: "Alpha"},
+		{Value: "beta", Label: "Beta"},
+		{Value: "gamma", Label: "Gamma"},
+	}}
+	final := []byte(`{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"proj_top8_monthly","sub_query_id":"proj_top8_monthly","dimension":"project","expressions":["*"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":8}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}`)
+	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		{ToolCalls: []ToolCall{{
+			ID:     "project-rank",
+			Name:   ToolRankTrendValues,
+			Params: []byte(`{"dimension":"project","range":"month","metric":"avg_daily_active_jobs","limit":8,"sub_query_id":"proj_top8_monthly"}`),
+		}}},
+		{Intent: final},
+	}}
+	runner, err := NewTrendRunner(provider, runnerOptionsReader{options: options}, runnerProjectSummaryReader{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var draft *Draft
+	err = runner.Run(context.Background(), "哪些项目的岗位最多？", func(event StreamEvent) error {
+		if event.Type == StreamEventDraft {
+			draft = event.Draft
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ranked projects should ignore a redundant tool sub-query id: %v", err)
+	}
+	if draft == nil || len(draft.Curves) != 3 || draft.Curves[0].Condition.Value != "alpha" {
+		t.Fatalf("draft = %#v", draft)
+	}
+}
+
 func TestTrendRunnerDebugTraceIncludesIntentDraftAndToolExchange(t *testing.T) {
 	provider := &scriptedToolProvider{turns: []IntentToolTurn{
 		{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"go","range":"month"}]`)}}},
