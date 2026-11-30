@@ -169,6 +169,40 @@ func TestQwenDoesNotExposeCrossToolAfterTrendSummary(t *testing.T) {
 	}
 }
 
+func TestQwenFinalizesAfterRankTrendValues(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var body struct {
+			Messages []qwenTrendMessage `json:"messages"`
+			Tools    []qwenTool         `json:"tools"`
+			Format   json.RawMessage    `json:"response_format"`
+			Result   string             `json:"result_format"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Tools) != 0 || body.Result != "" || !strings.Contains(string(body.Format), AgentContractVersionV1) {
+			t.Fatalf("rank evidence did not request a strict final Agent response: %#v", body)
+		}
+		if !strings.Contains(body.Messages[0].Content, "include_secondary 只适用于 job_family") || !strings.Contains(string(body.Format), `"if"`) || !strings.Contains(string(body.Format), `"job_family"`) {
+			t.Fatalf("final Agent constraints omit the secondary-family scope: prompt=%q format=%s", body.Messages[0].Content, body.Format)
+		}
+		if len(body.Messages) != 3 || body.Messages[2].Role != "user" || !strings.Contains(body.Messages[2].Content, "avg_daily_active_jobs") {
+			t.Fatalf("rank evidence was not provided as final context: %#v", body.Messages)
+		}
+		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-agent-v1","response_modes":["trend"],"trend_intent":{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"projects","dimension":"project","expressions":["*"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":8}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}}`}, 4, 2)
+	}))
+	defer server.Close()
+	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	history := []ToolConversation{{
+		Calls:   []ToolCall{{ID: "rank", Name: ToolRankTrendValues, Params: json.RawMessage(`{"dimension":"project","range":"month","metric":"avg_daily_active_jobs","limit":8,"sub_query_id":"projects"}`)}},
+		Results: []ToolCallResult{{Name: ToolRankTrendValues, Payload: json.RawMessage(`[{"value":"alpha","label":"Alpha","avg_daily_active_jobs":3}]`), Available: true}},
+	}}
+	turn, err := provider.AnalyzeIntentTurn(context.Background(), "哪些项目的岗位最多？", nil, history, true)
+	if err != nil || len(turn.Intent) == 0 || len(turn.ToolCalls) != 0 || turn.InputTokens != 4 || turn.OutputTokens != 2 {
+		t.Fatalf("rank final turn=%#v err=%v", turn, err)
+	}
+}
+
 func TestQwenIntentProviderAddsRepairInstructionAfterModelCorrectableToolError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		var body struct {

@@ -180,6 +180,63 @@ func TestTrendRunnerRankedProjectsCanDirectlyBuildDraft(t *testing.T) {
 	}
 }
 
+func TestTrendRunnerRankedProjectsIgnoresUnrelatedSecondaryOption(t *testing.T) {
+	options := jdserving.FilterOptionsResponse{Projects: []jdserving.FilterOption{
+		{Value: "alpha", Label: "Alpha"},
+		{Value: "beta", Label: "Beta"},
+		{Value: "gamma", Label: "Gamma"},
+	}}
+	includeSecondary := true
+	final, err := json.Marshal(Intent{
+		ContractVersion: ContractVersionV1,
+		SubQueries: []SubQuery{{
+			ID:               "proj_top8_monthly",
+			Dimension:        DimensionProject,
+			Expressions:      []string{"*"},
+			IncludeSecondary: &includeSecondary,
+			Ranking:          RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 8},
+		}},
+		TimeRange: TimeRange{Kind: RangeMonth},
+		Output:    OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		{ToolCalls: []ToolCall{{
+			ID:     "project-rank",
+			Name:   ToolRankTrendValues,
+			Params: []byte(`{"dimension":"project","range":"month","metric":"avg_daily_active_jobs","limit":8,"sub_query_id":"proj_top8_monthly"}`),
+		}}},
+		{Intent: final},
+	}}
+	runner, err := NewTrendRunner(provider, runnerOptionsReader{options: options}, runnerProjectSummaryReader{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var draft *Draft
+	tools := make([]string, 0)
+	err = runner.Run(context.Background(), "哪些项目的岗位最多？", func(event StreamEvent) error {
+		if event.Type == StreamEventDraft {
+			draft = event.Draft
+		}
+		if event.Type == StreamEventOperation && event.Status == StreamRunning && event.Tool != string(ToolAnalyzeIntent) {
+			tools = append(tools, event.Tool)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ranked projects should ignore the unrelated secondary-family option: %v", err)
+	}
+	if draft == nil || len(draft.Curves) != 3 || draft.Curves[0].Condition.Value != "alpha" {
+		t.Fatalf("draft = %#v", draft)
+	}
+	if !containsTool(tools, string(ToolRankTrendValues)) || containsTool(tools, string(ToolBatchTrendSummary)) {
+		t.Fatalf("tools = %v", tools)
+	}
+}
+
 func TestTrendRunnerDebugTraceIncludesIntentDraftAndToolExchange(t *testing.T) {
 	provider := &scriptedToolProvider{turns: []IntentToolTurn{
 		{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"go","range":"month"}]`)}}},

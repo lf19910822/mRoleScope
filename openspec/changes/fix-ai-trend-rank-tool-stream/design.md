@@ -14,3 +14,17 @@ HTTP 层的工具白名单必须覆盖 `ToolRegistry` 注册的所有用户可�
 回归测试使用三个正式项目和确定性排名数据，模拟“调用 `rank_trend_values` 后直接
 返回最终 Intent”。它必须生成按排名排序的项目 Draft、经过现有 Draft 校验，且不发起
 冗余 `batch_trend_summary`。
+
+Qwen provider 必须与工具会话守卫使用相同的趋势证据定义。成功的
+`rank_trend_values` 结果应使 provider 关闭工具、携带有界证据并使用严格的
+`ai-trend-agent-v1` JSON Schema 请求最终 Intent，避免排名后退回非结构化工具轮。
+
+`include_secondary` 的业务语义仅属于 `job_family`。Agent Schema 用条件约束禁止
+其他维度携带该字段，规划提示词也明确此规则。兼容不完全遵守 Schema 的模型端点时，
+仅模型输入使用的解码入口会在严格字段解码后、语义校验前清除项目、技术和地点上的该
+字段；未知字段、其他无效组合和对外 `DecodeAgentResponse` 均继续严格拒绝。该规范化
+不改变任何 Serving 查询参数或 Draft 曲线。
+
+回归测试应覆盖 Qwen 在成功排名工具后进入严格最终 JSON 阶段，以及工具循环接收带有
+项目 `include_secondary` 的最终 Agent 响应时直接生成排名 Draft、没有额外摘要调用或
+纠错轮次。

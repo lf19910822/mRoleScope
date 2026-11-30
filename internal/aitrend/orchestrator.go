@@ -124,7 +124,7 @@ func (orchestrator Orchestrator) run(ctx context.Context, input string) (Orchest
 		if err := orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamCompleted, Tool: modelOperation}); err != nil {
 			return OrchestrationResult{AIAttempts: attempt}, err
 		}
-		agentResponse, err = DecodeAgentResponse(encoded)
+		agentResponse, err = DecodeModelAgentResponse(encoded)
 		if err == nil {
 			if agentResponse.TrendIntent == nil {
 				return OrchestrationResult{AgentResponse: agentResponse, AIAttempts: attemptsUsed}, nil
@@ -367,7 +367,7 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 		if len(turn.Intent) == 0 {
 			return result, &ContractError{Code: ErrorMissingField, Field: "intent", Message: "AI returned neither tool calls nor final Intent"}
 		}
-		agentResponse, decodeErr := DecodeAgentResponse(turn.Intent)
+		agentResponse, decodeErr := DecodeModelAgentResponse(turn.Intent)
 		if decodeErr != nil {
 			contractErr, ok := decodeErr.(*ContractError)
 			if !ok {
