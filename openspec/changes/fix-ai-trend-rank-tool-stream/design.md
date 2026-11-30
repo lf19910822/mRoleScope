@@ -34,3 +34,9 @@ Qwen provider 必须与工具会话守卫使用相同的趋势证据定义。成
 `trend_intent` 的 `sub_queries` 项中删除它，再交给严格解码；其他未知字段仍由严格
 解码拒绝。提示词明确该字段只可用于工具调用。回归测试覆盖成功项目排名后携带这一
 冗余字段仍可产生 Draft，同时证明正式 `DecodeAgentResponse` 继续拒绝它。
+
+同一模型边界还会规范已知的排行工具参数形状：当子问题的 `ranking` 是对象时，扁平
+`metric`、`order`、`limit` 仅在其嵌套字段缺失时写入 `ranking`，然后移除扁平副本；
+当顶层已有 `time_range` 时，移除子问题中重复的 `time_range`、`range`、开始和结束日期。
+这只处理与已完成工具调用对应的冗余表示，不放宽正式 Intent 对其他未知字段或无效
+`ranking` 的校验。

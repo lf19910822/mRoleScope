@@ -308,7 +308,7 @@ func normalizeModelIntentFields(intent *Intent) {
 	}
 }
 
-// normalizeModelAgentResponseJSON removes only the redundant tool parameter
+// normalizeModelAgentResponseJSON removes known redundant rank-tool fields
 // that compatible model endpoints may copy into a final Intent. The ordinary
 // strict decode still rejects every other unknown field.
 func normalizeModelAgentResponseJSON(data []byte) ([]byte, error) {
@@ -354,8 +354,11 @@ func normalizeModelIntentJSON(data []byte) ([]byte, error) {
 	if err := json.Unmarshal(subQueries, &queries); err != nil {
 		return data, nil
 	}
+	_, hasTopLevelTimeRange := intent["time_range"]
 	for _, query := range queries {
-		delete(query, "sub_query_id")
+		if err := normalizeModelSubQueryFields(query, hasTopLevelTimeRange); err != nil {
+			return nil, err
+		}
 	}
 	normalizedQueries, err := json.Marshal(queries)
 	if err != nil {
@@ -363,6 +366,46 @@ func normalizeModelIntentJSON(data []byte) ([]byte, error) {
 	}
 	intent["sub_queries"] = normalizedQueries
 	return json.Marshal(intent)
+}
+
+func normalizeModelSubQueryFields(query map[string]json.RawMessage, hasTopLevelTimeRange bool) error {
+	delete(query, "sub_query_id")
+	if hasTopLevelTimeRange {
+		delete(query, "time_range")
+		delete(query, "range")
+		delete(query, "start_date")
+		delete(query, "end_date")
+	}
+
+	rawRanking, hasRanking := query["ranking"]
+	if !hasRanking {
+		return nil
+	}
+	var ranking map[string]json.RawMessage
+	if err := json.Unmarshal(rawRanking, &ranking); err != nil || ranking == nil {
+		return nil
+	}
+	changed := false
+	for _, field := range []string{"metric", "order", "limit"} {
+		rawValue, hasFlatValue := query[field]
+		if !hasFlatValue {
+			continue
+		}
+		if _, hasNestedValue := ranking[field]; !hasNestedValue {
+			ranking[field] = rawValue
+		}
+		delete(query, field)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	normalizedRanking, err := json.Marshal(ranking)
+	if err != nil {
+		return err
+	}
+	query["ranking"] = normalizedRanking
+	return nil
 }
 
 func ValidateAgentResponse(response AgentResponse) error {
