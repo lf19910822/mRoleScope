@@ -414,7 +414,7 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 			result.AgentResponse = agentResponse
 			return result, nil
 		}
-		if !historyHasTrendSummaryCall(history) && !toolBudgetExhausted && !historyHasToolFailure(history) {
+		if !historyHasTrendEvidence(history) && !toolBudgetExhausted && !historyHasToolFailure(history) {
 			contractErr := &ContractError{Code: ErrorInvalidCombination, Field: "model_response", Message: "AI must call a trend summary tool before final Intent"}
 			correctionAttempts++
 			_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Error: safeErrorFrom(contractErr)})
@@ -448,10 +448,18 @@ func recoverInitialAgentContract(err *ContractError) bool {
 	}
 }
 
-func historyHasTrendSummaryCall(history []ToolConversation) bool {
+func historyHasTrendEvidence(history []ToolConversation) bool {
 	for _, exchange := range history {
-		for _, call := range exchange.Calls {
-			if call.Name == ToolBatchTrendSummary || call.Name == ToolReadTrendSummary {
+		for index, call := range exchange.Calls {
+			if index >= len(exchange.Results) {
+				continue
+			}
+			result := exchange.Results[index]
+			if !result.Available || result.SafeError != nil {
+				continue
+			}
+			switch call.Name {
+			case ToolRankTrendValues, ToolBatchTrendSummary, ToolReadTrendSummary:
 				return true
 			}
 		}
