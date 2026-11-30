@@ -183,7 +183,7 @@ func TestQwenFinalizesAfterRankTrendValues(t *testing.T) {
 		if len(body.Tools) != 0 || body.Result != "" || !strings.Contains(string(body.Format), AgentContractVersionV1) {
 			t.Fatalf("rank evidence did not request a strict final Agent response: %#v", body)
 		}
-		if !strings.Contains(body.Messages[0].Content, "include_secondary 只适用于 job_family") || !strings.Contains(body.Messages[0].Content, "sub_query_id 只用于 rank_trend_values 工具调用") || !strings.Contains(string(body.Format), `"if"`) || !strings.Contains(string(body.Format), `"job_family"`) {
+		if !strings.Contains(body.Messages[0].Content, "include_secondary 只适用于 job_family") || !strings.Contains(body.Messages[0].Content, "sub_query_id 只用于 rank_trend_values 工具调用") || !strings.Contains(body.Messages[0].Content, "ranking 内的 metric、order、limit") || !strings.Contains(string(body.Format), `"if"`) || !strings.Contains(string(body.Format), `"job_family"`) {
 			t.Fatalf("final Agent constraints omit the secondary-family scope: prompt=%q format=%s", body.Messages[0].Content, body.Format)
 		}
 		if len(body.Messages) != 3 || body.Messages[2].Role != "user" || !strings.Contains(body.Messages[2].Content, "avg_daily_active_jobs") {

@@ -106,6 +106,21 @@ func TestDecodeModelAgentResponseKeepsOtherUnknownFieldsStrict(t *testing.T) {
 	}
 }
 
+func TestDecodeModelAgentResponseNormalizesRankToolFieldAliases(t *testing.T) {
+	raw := []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["trend"],"trend_intent":{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"projects","dimension":"project","expressions":["*"],"metric":"avg_daily_active_jobs","time_range":"month","ranking":{"order":"desc","limit":8}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}}`)
+	if _, err := DecodeAgentResponse(raw); err == nil {
+		t.Fatal("strict Agent contract accepted flat rank tool fields")
+	}
+	response, err := DecodeModelAgentResponse(raw)
+	if err != nil || response.TrendIntent == nil {
+		t.Fatalf("model response = %#v, err=%v", response, err)
+	}
+	ranking := response.TrendIntent.SubQueries[0].Ranking
+	if ranking.Metric != MetricAverageDailyActiveJobs || ranking.Order != OrderDescending || ranking.Limit != 8 {
+		t.Fatalf("ranking = %#v", ranking)
+	}
+}
+
 func TestDecodeAgentResponseRejectsInvalidModeCombinations(t *testing.T) {
 	tests := []string{
 		`{"contract_version":"ai-trend-agent-v1","response_modes":[]}`,
