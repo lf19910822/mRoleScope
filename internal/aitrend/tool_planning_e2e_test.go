@@ -55,7 +55,7 @@ func languageOptions() jdserving.FilterOptionsResponse {
 
 func TestTrendToolPlanningScopeScenarios(t *testing.T) {
 	t.Run("explicit values skip category discovery", func(t *testing.T) {
-		provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 			{ToolCalls: []ToolCall{
 				{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"go","range":"month"},{"dimension":"technology","value":"python","range":"month"}]`)},
 			}},
@@ -68,7 +68,7 @@ func TestTrendToolPlanningScopeScenarios(t *testing.T) {
 	})
 
 	t.Run("unrestricted technology uses whole dimension", func(t *testing.T) {
-		provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 			{ToolCalls: []ToolCall{
 				{ID: "values", Name: ToolListAvailableValues, Params: []byte(`{"dimension":"technology"}`)},
 			}},
@@ -84,15 +84,18 @@ func TestTrendToolPlanningScopeScenarios(t *testing.T) {
 	})
 
 	t.Run("unknown category remains unresolved", func(t *testing.T) {
-		provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 			{ToolCalls: []ToolCall{
 				{ID: "unknown", Name: ToolListCategoryValues, Params: []byte(`{"category":"量子数据库"}`)},
 			}},
 			{Intent: toolIntentJSON("unknown", DimensionTechnology, []string{"量子数据库"}, 1)},
 		}}
-		draft, _ := runToolScenario(t, provider, languageOptions(), languageSummaryReader{}, "哪些量子数据库？")
-		if draft == nil || len(draft.Curves) != 0 {
-			t.Fatalf("unknown category draft=%#v", draft)
+		runner, err := NewTrendRunner(provider, runnerOptionsReader{options: languageOptions()}, languageSummaryReader{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background(), "哪些量子数据库？", func(StreamEvent) error { return nil }); err == nil {
+			t.Fatal("missing trend evidence unexpectedly produced a successful draft")
 		}
 	})
 
@@ -101,7 +104,7 @@ func TestTrendToolPlanningScopeScenarios(t *testing.T) {
 		options.TechnologyKeywords = append(options.TechnologyKeywords,
 			jdserving.TechnologyKeywordFilterOption{Category: jdserving.FilterOption{Value: "databases-and-storage", Label: "数据库与存储"}, Value: "mysql", Label: "MySQL"},
 		)
-		provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 			{ToolCalls: []ToolCall{
 				{ID: "categories", Name: ToolListTechnologyCategories, Params: []byte(`{}`)},
 			}},
@@ -121,7 +124,7 @@ func TestTrendToolPlanningScopeScenarios(t *testing.T) {
 
 	t.Run("backend batch failure keeps successful result", func(t *testing.T) {
 		options := jdserving.FilterOptionsResponse{Projects: []jdserving.FilterOption{{Value: "good", Label: "Good"}, {Value: "bad", Label: "Bad"}}}
-		provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 			{ToolCalls: []ToolCall{
 				{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"project","value":"good","range":"month"},{"dimension":"project","value":"bad","range":"month"}]`)},
 			}},
@@ -140,7 +143,7 @@ func TestTrendRunnerRankedProjectsCanDirectlyBuildDraft(t *testing.T) {
 		{Value: "beta", Label: "Beta"},
 		{Value: "gamma", Label: "Gamma"},
 	}}
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 		{ToolCalls: []ToolCall{{
 			ID:     "project-rank",
 			Name:   ToolRankTrendValues,
@@ -202,7 +205,7 @@ func TestTrendRunnerRankedProjectsIgnoresUnrelatedSecondaryOption(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 		{ToolCalls: []ToolCall{{
 			ID:     "project-rank",
 			Name:   ToolRankTrendValues,
@@ -244,7 +247,7 @@ func TestTrendRunnerRankedProjectsIgnoresRedundantToolSubQueryID(t *testing.T) {
 		{Value: "gamma", Label: "Gamma"},
 	}}
 	final := []byte(`{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"proj_top8_monthly","sub_query_id":"proj_top8_monthly","dimension":"project","expressions":["*"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":8}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}`)
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 		{ToolCalls: []ToolCall{{
 			ID:     "project-rank",
 			Name:   ToolRankTrendValues,
@@ -279,7 +282,7 @@ func TestTrendRunnerRankedProjectsNormalizesRankToolFieldAliases(t *testing.T) {
 		{Value: "gamma", Label: "Gamma"},
 	}}
 	final := []byte(`{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"proj_top8_monthly","dimension":"project","expressions":["*"],"metric":"avg_daily_active_jobs","time_range":"month","ranking":{"order":"desc","limit":8}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}`)
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 		{ToolCalls: []ToolCall{{
 			ID:     "project-rank",
 			Name:   ToolRankTrendValues,
@@ -308,7 +311,7 @@ func TestTrendRunnerRankedProjectsNormalizesRankToolFieldAliases(t *testing.T) {
 }
 
 func TestTrendRunnerDebugTraceIncludesIntentDraftAndToolExchange(t *testing.T) {
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 		{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"go","range":"month"}]`)}}},
 		{Intent: toolIntentJSON("debug", DimensionTechnology, []string{"go"}, 1)},
 	}}
@@ -328,6 +331,47 @@ func TestTrendRunnerDebugTraceIncludesIntentDraftAndToolExchange(t *testing.T) {
 		if !seen[required] {
 			t.Fatalf("debug trace missing %q: %#v", required, collector.events)
 		}
+	}
+}
+
+func TestTrendRunnerDebugDatabaseQuestionPlansBeforeFinalDelivery(t *testing.T) {
+	options := languageOptions()
+	options.TechnologyKeywords = append(options.TechnologyKeywords,
+		jdserving.TechnologyKeywordFilterOption{Category: jdserving.FilterOption{Value: "databases-and-storage", Label: "数据库与存储"}, Value: "mysql", Label: "MySQL"},
+	)
+	provider := &runnerClassifierProvider{
+		tags: []ServiceTag{ServiceTagTrend},
+		turns: []scriptedToolTurn{
+			{ToolCalls: []ToolCall{{ID: "database-summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"mysql","range":"month"}]`)}}},
+			{Intent: toolIntentJSON("databases", DimensionTechnology, []string{"mysql"}, 1)},
+		},
+	}
+	runner, err := NewTrendRunner(provider, runnerOptionsReader{options: options}, runnerSummaryReader{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := &debugEventCollector{}
+	if err := runner.RunDebug(context.Background(), "哪些数据库正在被使用？", func(StreamEvent) error { return nil }, collector); err != nil {
+		t.Fatal(err)
+	}
+
+	classification, planningEvidence, finalDelivery := -1, -1, -1
+	for index, event := range collector.events {
+		if event.Type == DebugEventStream && event.Stream != nil && event.Stream.Tool == string(ToolClassifyServiceModes) && event.Stream.Status == StreamCompleted {
+			classification = index
+		}
+		if event.Type == DebugEventToolResult && event.Phase == AgentTurnPhasePlanning && event.Tool == string(ToolBatchTrendSummary) && event.Status == string(StreamCompleted) {
+			planningEvidence = index
+		}
+		if event.Type == DebugEventFinalIntent && event.Phase == AgentTurnPhaseFinalDelivery {
+			finalDelivery = index
+		}
+	}
+	if classification < 0 || planningEvidence < 0 || finalDelivery < 0 {
+		t.Fatalf("debug trace is missing classification, planning evidence, or final delivery: %#v", collector.events)
+	}
+	if classification >= planningEvidence || planningEvidence >= finalDelivery {
+		t.Fatalf("debug trace order must be classification -> planning evidence -> final delivery: %#v", collector.events)
 	}
 }
 

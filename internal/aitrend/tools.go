@@ -57,19 +57,39 @@ type ToolConversation struct {
 	Results []ToolCallResult
 }
 
-// IntentToolTurn is one model turn. Exactly one of Intent or ToolCalls is
-// expected after provider response validation.
-type IntentToolTurn struct {
-	Intent       json.RawMessage
+// ToolPlanningTurn contains one planning-only model response. It deliberately
+// cannot carry a final Agent response.
+type ToolPlanningTurn struct {
 	ToolCalls    []ToolCall
 	InputTokens  int
 	OutputTokens int
 }
 
-// IntentToolProvider is implemented by providers that can continue a model
-// conversation after receiving bounded serving-tool results.
+// FinalAgentTurn contains one final-delivery model response. It deliberately
+// cannot carry executable tool calls.
+type FinalAgentTurn struct {
+	Intent       json.RawMessage
+	InputTokens  int
+	OutputTokens int
+}
+
+// TrendToolPlanner chooses the next safe tool work before trend evidence is
+// available. A successful response must contain one or more tool calls.
+type TrendToolPlanner interface {
+	PlanTrendTools(context.Context, string, *ContractError, []ToolConversation) (ToolPlanningTurn, error)
+}
+
+// AgentFinalizer produces the final Agent response after the orchestrator has
+// established whether tool evidence is required and available.
+type AgentFinalizer interface {
+	FinalizeAgent(context.Context, string, *ContractError, []ToolConversation) (FinalAgentTurn, error)
+}
+
+// IntentToolProvider is the production capability used by the tool-session
+// orchestrator. Planning and final delivery are intentionally separate calls.
 type IntentToolProvider interface {
-	AnalyzeIntentTurn(context.Context, string, *ContractError, []ToolConversation, bool) (IntentToolTurn, error)
+	TrendToolPlanner
+	AgentFinalizer
 }
 
 type ToolCallResult struct {

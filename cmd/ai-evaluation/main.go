@@ -50,13 +50,9 @@ func (provider fixtureProvider) AnalyzeIntent(_ context.Context, _ string, _ *ai
 	return data, err
 }
 
-func (provider *fixtureProvider) AnalyzeIntentTurn(_ context.Context, _ string, _ *aitrend.ContractError, _ []aitrend.ToolConversation, _ bool) (aitrend.IntentToolTurn, error) {
-	if isFixtureGuidance(provider.item) {
-		data, err := json.Marshal(aitrend.AgentResponse{ContractVersion: aitrend.AgentContractVersionV1, ResponseModes: []aitrend.ResponseMode{aitrend.ResponseModeGuidance}})
-		return aitrend.IntentToolTurn{Intent: data, InputTokens: 12, OutputTokens: 6}, err
-	}
+func (provider *fixtureProvider) PlanTrendTools(_ context.Context, _ string, _ *aitrend.ContractError, _ []aitrend.ToolConversation) (aitrend.ToolPlanningTurn, error) {
 	if provider.item.ExpectedStatus == "failure" {
-		return aitrend.IntentToolTurn{}, &aitrend.ContractError{Code: aitrend.ErrorInvalidCombination, Field: "time_range", Message: "fixture conflict requires clarification"}
+		return aitrend.ToolPlanningTurn{}, &aitrend.ContractError{Code: aitrend.ErrorInvalidCombination, Field: "time_range", Message: "fixture conflict requires clarification", Phase: aitrend.AgentTurnPhasePlanning}
 	}
 	categories := make([]string, 0, len(provider.item.ExpectedCategories))
 	for _, category := range provider.item.ExpectedCategories {
@@ -72,7 +68,7 @@ func (provider *fixtureProvider) AnalyzeIntentTurn(_ context.Context, _ string, 
 	if provider.turn < len(categories) {
 		category := categories[provider.turn]
 		provider.turn++
-		return aitrend.IntentToolTurn{ToolCalls: []aitrend.ToolCall{{ID: "category", Name: aitrend.ToolListCategoryValues, Params: mustJSON(map[string]string{"category": category})}}, InputTokens: 10, OutputTokens: 4}, nil
+		return aitrend.ToolPlanningTurn{ToolCalls: []aitrend.ToolCall{{ID: "category", Name: aitrend.ToolListCategoryValues, Params: mustJSON(map[string]string{"category": category})}}, InputTokens: 10, OutputTokens: 4}, nil
 	}
 	if provider.item.FaultInjection == "invalid_tool_params_once" && provider.turn == len(categories) {
 		// The first category request is corrupted by faultInjectingProvider;
@@ -80,7 +76,7 @@ func (provider *fixtureProvider) AnalyzeIntentTurn(_ context.Context, _ string, 
 		// before the summary and final Intent turns.
 		provider.turn++
 		category := categories[0]
-		return aitrend.IntentToolTurn{ToolCalls: []aitrend.ToolCall{{ID: "category-corrected", Name: aitrend.ToolListCategoryValues, Params: mustJSON(map[string]string{"category": category})}}, InputTokens: 10, OutputTokens: 4}, nil
+		return aitrend.ToolPlanningTurn{ToolCalls: []aitrend.ToolCall{{ID: "category-corrected", Name: aitrend.ToolListCategoryValues, Params: mustJSON(map[string]string{"category": category})}}, InputTokens: 10, OutputTokens: 4}, nil
 	}
 	summaryTurn := len(categories)
 	if provider.item.FaultInjection == "invalid_tool_params_once" {
@@ -88,14 +84,25 @@ func (provider *fixtureProvider) AnalyzeIntentTurn(_ context.Context, _ string, 
 	}
 	if provider.turn == summaryTurn {
 		provider.turn++
-		return aitrend.IntentToolTurn{ToolCalls: []aitrend.ToolCall{{ID: "summary", Name: aitrend.ToolBatchTrendSummary, Params: mustJSON(fixtureSummaryRequests(provider.item))}}, InputTokens: 12, OutputTokens: 5}, nil
+		return aitrend.ToolPlanningTurn{ToolCalls: []aitrend.ToolCall{{ID: "summary", Name: aitrend.ToolBatchTrendSummary, Params: mustJSON(fixtureSummaryRequests(provider.item))}}, InputTokens: 12, OutputTokens: 5}, nil
+	}
+	return aitrend.ToolPlanningTurn{}, &aitrend.ContractError{Code: aitrend.ErrorMissingField, Field: "tool_calls", Message: "fixture planning exhausted", Phase: aitrend.AgentTurnPhasePlanning}
+}
+
+func (provider *fixtureProvider) FinalizeAgent(_ context.Context, _ string, _ *aitrend.ContractError, _ []aitrend.ToolConversation) (aitrend.FinalAgentTurn, error) {
+	if isFixtureGuidance(provider.item) {
+		data, err := json.Marshal(aitrend.AgentResponse{ContractVersion: aitrend.AgentContractVersionV1, ResponseModes: []aitrend.ResponseMode{aitrend.ResponseModeGuidance}})
+		return aitrend.FinalAgentTurn{Intent: data, InputTokens: 12, OutputTokens: 6}, err
+	}
+	if provider.item.ExpectedStatus == "failure" {
+		return aitrend.FinalAgentTurn{}, &aitrend.ContractError{Code: aitrend.ErrorInvalidCombination, Field: "time_range", Message: "fixture conflict requires clarification", Phase: aitrend.AgentTurnPhaseFinalDelivery}
 	}
 	data, err := json.Marshal(fixtureAgentResponse(provider.item))
 	if err != nil {
-		return aitrend.IntentToolTurn{}, err
+		return aitrend.FinalAgentTurn{}, err
 	}
 	provider.turn++
-	return aitrend.IntentToolTurn{Intent: data, InputTokens: 14, OutputTokens: 7}, nil
+	return aitrend.FinalAgentTurn{Intent: data, InputTokens: 14, OutputTokens: 7}, nil
 }
 
 func isFixtureGuidance(item evaluation.Case) bool {

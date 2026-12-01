@@ -23,9 +23,14 @@ func (provider *crossFixtureProvider) AnalyzeIntent(context.Context, string, *ai
 	return nil, errors.New("cross request must not ask the model to plan")
 }
 
-func (provider *crossFixtureProvider) AnalyzeIntentTurn(context.Context, string, *aitrend.ContractError, []aitrend.ToolConversation, bool) (aitrend.IntentToolTurn, error) {
+func (provider *crossFixtureProvider) PlanTrendTools(context.Context, string, *aitrend.ContractError, []aitrend.ToolConversation) (aitrend.ToolPlanningTurn, error) {
 	provider.calls++
-	return aitrend.IntentToolTurn{}, errors.New("cross request must not ask the model to plan")
+	return aitrend.ToolPlanningTurn{}, errors.New("cross request must not ask the model to plan")
+}
+
+func (provider *crossFixtureProvider) FinalizeAgent(context.Context, string, *aitrend.ContractError, []aitrend.ToolConversation) (aitrend.FinalAgentTurn, error) {
+	provider.calls++
+	return aitrend.FinalAgentTurn{}, errors.New("cross request must not ask the model to finalize")
 }
 
 type crossFixtureTrendReader struct{}

@@ -11,21 +11,50 @@ import (
 )
 
 type scriptedToolProvider struct {
-	turns []aitrend.IntentToolTurn
+	turns []scriptedTurn
 	index int
+}
+
+type scriptedTurn struct {
+	Intent       []byte
+	ToolCalls    []aitrend.ToolCall
+	InputTokens  int
+	OutputTokens int
 }
 
 func (provider *scriptedToolProvider) AnalyzeIntent(context.Context, string, *aitrend.ContractError) ([]byte, error) {
 	return provider.turns[len(provider.turns)-1].Intent, nil
 }
 
-func (provider *scriptedToolProvider) AnalyzeIntentTurn(context.Context, string, *aitrend.ContractError, []aitrend.ToolConversation, bool) (aitrend.IntentToolTurn, error) {
+func (provider *scriptedToolProvider) next() (scriptedTurn, error) {
 	if provider.index >= len(provider.turns) {
-		return aitrend.IntentToolTurn{}, &aitrend.ContractError{Code: aitrend.ErrorMissingField, Message: "fixture provider exhausted"}
+		return scriptedTurn{}, &aitrend.ContractError{Code: aitrend.ErrorMissingField, Message: "fixture provider exhausted"}
 	}
 	turn := provider.turns[provider.index]
 	provider.index++
 	return turn, nil
+}
+
+func (provider *scriptedToolProvider) PlanTrendTools(context.Context, string, *aitrend.ContractError, []aitrend.ToolConversation) (aitrend.ToolPlanningTurn, error) {
+	turn, err := provider.next()
+	if err != nil {
+		return aitrend.ToolPlanningTurn{}, err
+	}
+	if len(turn.Intent) > 0 || len(turn.ToolCalls) == 0 {
+		return aitrend.ToolPlanningTurn{InputTokens: turn.InputTokens, OutputTokens: turn.OutputTokens}, &aitrend.ContractError{Code: aitrend.ErrorInvalidCombination, Field: "model_response", Message: "fixture planning response is invalid", Phase: aitrend.AgentTurnPhasePlanning}
+	}
+	return aitrend.ToolPlanningTurn{ToolCalls: turn.ToolCalls, InputTokens: turn.InputTokens, OutputTokens: turn.OutputTokens}, nil
+}
+
+func (provider *scriptedToolProvider) FinalizeAgent(context.Context, string, *aitrend.ContractError, []aitrend.ToolConversation) (aitrend.FinalAgentTurn, error) {
+	turn, err := provider.next()
+	if err != nil {
+		return aitrend.FinalAgentTurn{}, err
+	}
+	if len(turn.ToolCalls) > 0 || len(turn.Intent) == 0 {
+		return aitrend.FinalAgentTurn{InputTokens: turn.InputTokens, OutputTokens: turn.OutputTokens}, &aitrend.ContractError{Code: aitrend.ErrorInvalidCombination, Field: "model_response", Message: "fixture final response is invalid", Phase: aitrend.AgentTurnPhaseFinalDelivery}
+	}
+	return aitrend.FinalAgentTurn{Intent: turn.Intent, InputTokens: turn.InputTokens, OutputTokens: turn.OutputTokens}, nil
 }
 
 func finalGoPythonIntent() []byte {
@@ -39,7 +68,7 @@ func TestProductionPathExercisesToolDiscoverySummaryValidationAndUsage(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := &scriptedToolProvider{turns: []aitrend.IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedTurn{
 		{ToolCalls: []aitrend.ToolCall{{ID: "values", Name: aitrend.ToolListAvailableValues, Params: []byte(`{"dimension":"technology"}`)}}, InputTokens: 17, OutputTokens: 23},
 		{ToolCalls: []aitrend.ToolCall{{ID: "summary", Name: aitrend.ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"go","range":"all"},{"dimension":"technology","value":"python","range":"all"}]`)}}, InputTokens: 19, OutputTokens: 11},
 		{Intent: finalGoPythonIntent(), InputTokens: 13, OutputTokens: 29},
@@ -78,7 +107,7 @@ func TestProductionPathFeedsInvalidToolArgumentsBackToProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := &scriptedToolProvider{turns: []aitrend.IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedTurn{
 		{ToolCalls: []aitrend.ToolCall{{ID: "category", Name: aitrend.ToolListCategoryValues, Params: []byte(`{"category":"programming-languages"}`)}}, InputTokens: 1, OutputTokens: 1},
 		{ToolCalls: []aitrend.ToolCall{{ID: "corrected", Name: aitrend.ToolListCategoryValues, Params: []byte(`{"category":"programming-languages"}`)}}, InputTokens: 1, OutputTokens: 1},
 		{ToolCalls: []aitrend.ToolCall{{ID: "summary", Name: aitrend.ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"go","range":"all"},{"dimension":"technology","value":"python","range":"all"}]`)}}, InputTokens: 1, OutputTokens: 1},
@@ -116,8 +145,8 @@ func TestProductionPathReportsPartialSummaryFailureWithoutErasingOtherCurves(t *
 	provider := &scriptedToolProvider{}
 	params := []byte(`[{"dimension":"technology","value":"go","range":"all"},{"dimension":"technology","value":"python","range":"all"}]`)
 	provider.turns = append(provider.turns,
-		aitrend.IntentToolTurn{ToolCalls: []aitrend.ToolCall{{ID: "summary", Name: aitrend.ToolBatchTrendSummary, Params: params}}},
-		aitrend.IntentToolTurn{Intent: finalGoPythonIntent()},
+		scriptedTurn{ToolCalls: []aitrend.ToolCall{{ID: "summary", Name: aitrend.ToolBatchTrendSummary, Params: params}}},
+		scriptedTurn{Intent: finalGoPythonIntent()},
 	)
 	runner, err := NewRunner(provider, snapshot)
 	if err != nil {
@@ -145,7 +174,7 @@ func TestProductionPathReturnsTwoIndependentSubqueryGroups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := &scriptedToolProvider{turns: []aitrend.IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedTurn{
 		{ToolCalls: []aitrend.ToolCall{{ID: "category", Name: aitrend.ToolListCategoryValues, Params: []byte(`{"category":"programming-languages"}`)}}, InputTokens: 1, OutputTokens: 1},
 		{ToolCalls: []aitrend.ToolCall{{ID: "summary", Name: aitrend.ToolBatchTrendSummary, Params: []byte(`[{"dimension":"project","value":"game.genshin-impact","range":"all"},{"dimension":"technology","value":"go","range":"all"}]`)}}, InputTokens: 1, OutputTokens: 1},
 		{Intent: intentBytes, InputTokens: 1, OutputTokens: 1},

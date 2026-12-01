@@ -111,12 +111,16 @@ func (provider *faultInjectingClassifiedProvider) ClassifyServiceModes(ctx conte
 	return classifier.ClassifyServiceModes(ctx, query)
 }
 
-func (provider *faultInjectingProvider) AnalyzeIntentTurn(ctx context.Context, query string, correction *aitrend.ContractError, history []aitrend.ToolConversation, allowTools bool) (aitrend.IntentToolTurn, error) {
-	turn, err := provider.tools.AnalyzeIntentTurn(ctx, query, correction, history, allowTools)
+func (provider *faultInjectingProvider) PlanTrendTools(ctx context.Context, query string, correction *aitrend.ContractError, history []aitrend.ToolConversation) (aitrend.ToolPlanningTurn, error) {
+	turn, err := provider.tools.PlanTrendTools(ctx, query, correction, history)
 	if err != nil || provider.injected || len(turn.ToolCalls) == 0 {
 		return turn, err
 	}
 	turn.ToolCalls[0].Params = []byte(`{}`)
 	provider.injected = true
 	return turn, nil
+}
+
+func (provider *faultInjectingProvider) FinalizeAgent(ctx context.Context, query string, correction *aitrend.ContractError, history []aitrend.ToolConversation) (aitrend.FinalAgentTurn, error) {
+	return provider.tools.FinalizeAgent(ctx, query, correction, history)
 }

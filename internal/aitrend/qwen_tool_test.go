@@ -102,7 +102,7 @@ func TestQwenIntentProviderToolTurnRoundTrip(t *testing.T) {
 	}))
 	defer server.Close()
 	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
-	turn, err := provider.AnalyzeIntentTurn(context.Background(), "使用最多的编程语言是什么", nil, nil, true)
+	turn, err := provider.PlanTrendTools(context.Background(), "使用最多的编程语言是什么", nil, nil)
 	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolListTechnologyCategories || turn.InputTokens != 12 || turn.OutputTokens != 8 {
 		t.Fatalf("first turn = %#v err=%v", turn, err)
 	}
@@ -110,25 +110,25 @@ func TestQwenIntentProviderToolTurnRoundTrip(t *testing.T) {
 		Calls:   turn.ToolCalls,
 		Results: []ToolCallResult{{Name: ToolListTechnologyCategories, Payload: json.RawMessage(`[{"value":"programming-languages","label":"编程语言"}]`), Available: true}},
 	}}
-	turn, err = provider.AnalyzeIntentTurn(context.Background(), "使用最多的编程语言是什么", nil, history, true)
-	if err != nil || len(turn.Intent) != 0 || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolListCategoryValues || turn.InputTokens != 18 || turn.OutputTokens != 9 {
+	turn, err = provider.PlanTrendTools(context.Background(), "使用最多的编程语言是什么", nil, history)
+	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolListCategoryValues || turn.InputTokens != 18 || turn.OutputTokens != 9 {
 		t.Fatalf("second turn = %#v err=%v", turn, err)
 	}
 	history = append(history, ToolConversation{
 		Calls:   turn.ToolCalls,
 		Results: []ToolCallResult{{Name: ToolListCategoryValues, Payload: json.RawMessage(`[{"value":"cpp","label":"C++"}]`), Available: true}},
 	})
-	turn, err = provider.AnalyzeIntentTurn(context.Background(), "使用最多的编程语言是什么", nil, history, true)
-	if err != nil || len(turn.Intent) != 0 || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolBatchTrendSummary || turn.InputTokens != 21 || turn.OutputTokens != 13 {
+	turn, err = provider.PlanTrendTools(context.Background(), "使用最多的编程语言是什么", nil, history)
+	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolBatchTrendSummary || turn.InputTokens != 21 || turn.OutputTokens != 13 {
 		t.Fatalf("summary turn = %#v err=%v", turn, err)
 	}
 	history = append(history, ToolConversation{
 		Calls:   turn.ToolCalls,
 		Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Payload: json.RawMessage(`[{"curve":{"dimension":"technology","value":"cpp"},"average_daily_active_jobs":42}]`), Available: true}},
 	})
-	turn, err = provider.AnalyzeIntentTurn(context.Background(), "使用最多的编程语言是什么", nil, history, true)
-	if err != nil || len(turn.Intent) == 0 || len(turn.ToolCalls) != 0 || turn.InputTokens != 21 || turn.OutputTokens != 13 {
-		t.Fatalf("final turn = %#v err=%v", turn, err)
+	finalTurn, err := provider.FinalizeAgent(context.Background(), "使用最多的编程语言是什么", nil, history)
+	if err != nil || len(finalTurn.Intent) == 0 || finalTurn.InputTokens != 21 || finalTurn.OutputTokens != 13 {
+		t.Fatalf("final turn = %#v err=%v", finalTurn, err)
 	}
 	if requests != 4 {
 		t.Fatalf("provider requests = %d, want 4", requests)
@@ -163,8 +163,8 @@ func TestQwenDoesNotExposeCrossToolAfterTrendSummary(t *testing.T) {
 	defer server.Close()
 	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
 	history := []ToolConversation{{Calls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[]`)}}, Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Payload: json.RawMessage(`[]`), Available: true}}}}
-	turn, err := provider.AnalyzeIntentTurn(withCrossRequired(context.Background(), true), "上海 Java 岗位有多少", nil, history, true)
-	if err != nil || len(turn.ToolCalls) != 0 || len(turn.Intent) == 0 {
+	turn, err := provider.FinalizeAgent(withCrossRequired(context.Background(), true), "上海 Java 岗位有多少", nil, history)
+	if err != nil || len(turn.Intent) == 0 {
 		t.Fatalf("cross planning turn=%#v err=%v", turn, err)
 	}
 }
@@ -197,8 +197,8 @@ func TestQwenFinalizesAfterRankTrendValues(t *testing.T) {
 		Calls:   []ToolCall{{ID: "rank", Name: ToolRankTrendValues, Params: json.RawMessage(`{"dimension":"project","range":"month","metric":"avg_daily_active_jobs","limit":8,"sub_query_id":"projects"}`)}},
 		Results: []ToolCallResult{{Name: ToolRankTrendValues, Payload: json.RawMessage(`[{"value":"alpha","label":"Alpha","avg_daily_active_jobs":3}]`), Available: true}},
 	}}
-	turn, err := provider.AnalyzeIntentTurn(context.Background(), "哪些项目的岗位最多？", nil, history, true)
-	if err != nil || len(turn.Intent) == 0 || len(turn.ToolCalls) != 0 || turn.InputTokens != 4 || turn.OutputTokens != 2 {
+	turn, err := provider.FinalizeAgent(context.Background(), "哪些项目的岗位最多？", nil, history)
+	if err != nil || len(turn.Intent) == 0 || turn.InputTokens != 4 || turn.OutputTokens != 2 {
 		t.Fatalf("rank final turn=%#v err=%v", turn, err)
 	}
 }
@@ -225,7 +225,7 @@ func TestQwenIntentProviderAddsRepairInstructionAfterModelCorrectableToolError(t
 		Calls:   []ToolCall{{ID: "bad-category", Name: ToolListCategoryValues, Params: json.RawMessage(`{"category":"database"}`)}},
 		Results: []ToolCallResult{{Name: ToolListCategoryValues, Available: false, SafeError: &SafeError{Code: ErrorInvalidValue, Field: "category", Message: "technology category must be a current formal category value or label"}}},
 	}}
-	turn, err := provider.AnalyzeIntentTurn(context.Background(), "哪些数据库？", nil, history, true)
+	turn, err := provider.PlanTrendTools(context.Background(), "哪些数据库？", nil, history)
 	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolListCategoryValues {
 		t.Fatalf("corrective tool turn=%#v err=%v", turn, err)
 	}
@@ -242,7 +242,10 @@ func TestQwenIntentProviderDoesNotTreatBackendFailureAsParameterCorrection(t *te
 		if strings.Contains(body.Messages[1].Content, "修正参数") {
 			t.Fatalf("backend failure was presented as parameter correction: %#v", body.Messages[1])
 		}
-		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-agent-v1","response_modes":["guidance"]}`}, 4, 2)
+		writeQwenResponse(writer, map[string]any{"content": "", "tool_calls": []any{map[string]any{
+			"id": "retry-summary", "type": "function",
+			"function": map[string]string{"name": string(ToolBatchTrendSummary), "arguments": `[{"dimension":"project","value":"alpha","range":"month"}]`},
+		}}}, 4, 2)
 	}))
 	defer server.Close()
 	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
@@ -250,7 +253,7 @@ func TestQwenIntentProviderDoesNotTreatBackendFailureAsParameterCorrection(t *te
 		Calls:   []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[]`)}},
 		Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Available: false, SafeError: &SafeError{Code: ErrorBackendFailure, Field: "serving", Message: "tool execution failed"}}},
 	}}
-	if _, err := provider.AnalyzeIntentTurn(context.Background(), "哪些项目？", nil, history, true); err != nil {
+	if _, err := provider.PlanTrendTools(context.Background(), "哪些项目？", nil, history); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -298,7 +301,7 @@ func TestQwenIntentProviderUsesServerDeterminedServiceTagsInPlannerPrompt(t *tes
 	defer server.Close()
 	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
 	ctx := withServiceTags(context.Background(), []ServiceTag{ServiceTagTrend, ServiceTagGuidance})
-	turn, err := provider.AnalyzeIntentTurn(ctx, "比较 Go 并说明如何修改", nil, nil, true)
+	turn, err := provider.PlanTrendTools(ctx, "比较 Go 并说明如何修改", nil, nil)
 	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolBatchTrendSummary {
 		t.Fatalf("planner turn = %#v err=%v", turn, err)
 	}
@@ -326,7 +329,7 @@ func TestQwenIntentProviderSendsTrendSpecificAgentSchema(t *testing.T) {
 		Calls:   []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[{"dimension":"technology","value":"mysql","range":"month"}]`)}},
 		Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Available: true, Payload: json.RawMessage(`[{"curve":{"dimension":"technology","value":"mysql"},"average_daily_active_jobs":12}]`)}},
 	}}
-	if _, err := provider.AnalyzeIntentTurn(withServiceTags(context.Background(), []ServiceTag{ServiceTagTrend}), "哪些数据库正在被使用？", nil, history, true); err != nil {
+	if _, err := provider.FinalizeAgent(withServiceTags(context.Background(), []ServiceTag{ServiceTagTrend}), "哪些数据库正在被使用？", nil, history); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -360,7 +363,7 @@ func TestQwenIntentProviderRequestsEvidenceAfterInitialTrendContractCorrection(t
 	defer server.Close()
 	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
 	correction := &ContractError{Code: ErrorMissingField, Field: "trend_intent", Message: "trend mode requires a trend Intent"}
-	turn, err := provider.AnalyzeIntentTurn(withServiceTags(context.Background(), []ServiceTag{ServiceTagTrend}), "哪些数据库正在被使用？", correction, nil, true)
+	turn, err := provider.PlanTrendTools(withServiceTags(context.Background(), []ServiceTag{ServiceTagTrend}), "哪些数据库正在被使用？", correction, nil)
 	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolBatchTrendSummary {
 		t.Fatalf("corrected turn = %#v err=%v", turn, err)
 	}
@@ -446,9 +449,67 @@ func TestQwenIntentProviderKeepsToolCallsWhenMessageAlsoHasText(t *testing.T) {
 	}))
 	defer server.Close()
 	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
-	turn, err := provider.AnalyzeIntentTurn(context.Background(), "哪些项目岗位最多？并说明怎么修改", nil, nil, true)
+	turn, err := provider.PlanTrendTools(context.Background(), "哪些项目岗位最多？并说明怎么修改", nil, nil)
 	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolListAvailableValues {
 		t.Fatalf("turn = %#v err=%v", turn, err)
+	}
+}
+
+func TestQwenPlannerRejectsStructuredFinalPayloadAlongsideToolCalls(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var body struct {
+			Tools  []qwenTool      `json:"tools"`
+			Format json.RawMessage `json:"response_format"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Tools) == 0 || len(body.Format) != 0 {
+			t.Fatalf("planning request mixed tool and strict-final protocols: %#v", body)
+		}
+		writeQwenResponse(writer, map[string]any{
+			"content": `{"contract_version":"ai-trend-agent-v1","response_modes":["trend"]}`,
+			"tool_calls": []any{map[string]any{
+				"id": "summary", "type": "function",
+				"function": map[string]string{"name": string(ToolBatchTrendSummary), "arguments": `[{"dimension":"technology","value":"mysql","range":"month"}]`},
+			}},
+		}, 12, 8)
+	}))
+	defer server.Close()
+	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	turn, err := provider.PlanTrendTools(context.Background(), "哪些数据库正在使用？", nil, nil)
+	contractErr, ok := err.(*ContractError)
+	if !ok || contractErr.Code != ErrorInvalidCombination || contractErr.Phase != AgentTurnPhasePlanning || turn.InputTokens != 12 || turn.OutputTokens != 8 {
+		t.Fatalf("turn=%#v err=%#v", turn, err)
+	}
+}
+
+func TestQwenFinalizerRejectsToolCalls(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var body struct {
+			Tools  []qwenTool      `json:"tools"`
+			Format json.RawMessage `json:"response_format"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Tools) != 0 || !strings.Contains(string(body.Format), AgentContractVersionV1) {
+			t.Fatalf("final request did not isolate strict final protocol: %#v", body)
+		}
+		writeQwenResponse(writer, map[string]any{"content": "", "tool_calls": []any{map[string]any{
+			"id": "unexpected", "type": "function",
+			"function": map[string]string{"name": string(ToolBatchTrendSummary), "arguments": `[]`},
+		}}}, 12, 8)
+	}))
+	defer server.Close()
+	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	turn, err := provider.FinalizeAgent(context.Background(), "哪些数据库正在使用？", nil, []ToolConversation{{
+		Calls:   []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[]`)}},
+		Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Available: true, Payload: json.RawMessage(`[{"curve":{"dimension":"technology","value":"mysql"},"average_daily_active_jobs":12}]`)}},
+	}})
+	contractErr, ok := err.(*ContractError)
+	if !ok || contractErr.Code != ErrorInvalidCombination || contractErr.Phase != AgentTurnPhaseFinalDelivery || turn.InputTokens != 12 || turn.OutputTokens != 8 {
+		t.Fatalf("turn=%#v err=%#v", turn, err)
 	}
 }
 
@@ -458,7 +519,7 @@ func TestQwenIntentProviderFallsBackToGuidanceForInitialPlainText(t *testing.T) 
 	}))
 	defer server.Close()
 	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
-	turn, err := provider.AnalyzeIntentTurn(context.Background(), "你好", nil, nil, true)
+	turn, err := provider.FinalizeAgent(context.Background(), "你好", nil, nil)
 	if err != nil || string(turn.Intent) != `{"contract_version":"ai-trend-agent-v1","response_modes":["guidance"]}` || turn.InputTokens != 11 || turn.OutputTokens != 7 {
 		t.Fatalf("turn = %#v err=%v", turn, err)
 	}

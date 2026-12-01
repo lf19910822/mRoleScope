@@ -473,11 +473,15 @@ func newApplicationCrossIntentProvider(intent Intent, groups []CandidateGroup) (
 	return provider, nil
 }
 
-func (provider *applicationCrossIntentProvider) AnalyzeIntentTurn(_ context.Context, _ string, _ *ContractError, history []ToolConversation, _ bool) (IntentToolTurn, error) {
+func (provider *applicationCrossIntentProvider) PlanTrendTools(_ context.Context, _ string, _ *ContractError, history []ToolConversation) (ToolPlanningTurn, error) {
 	if len(history) == 0 && len(provider.calls) > 0 {
-		return IntentToolTurn{ToolCalls: append([]ToolCall(nil), provider.calls...)}, nil
+		return ToolPlanningTurn{ToolCalls: append([]ToolCall(nil), provider.calls...)}, nil
 	}
-	return IntentToolTurn{Intent: append(json.RawMessage(nil), provider.intent...)}, nil
+	return ToolPlanningTurn{}, &ContractError{Code: ErrorMissingField, Field: "tool_calls", Message: "application planning requires trend tools", Phase: AgentTurnPhasePlanning}
+}
+
+func (provider *applicationCrossIntentProvider) FinalizeAgent(_ context.Context, _ string, _ *ContractError, _ []ToolConversation) (FinalAgentTurn, error) {
+	return FinalAgentTurn{Intent: append(json.RawMessage(nil), provider.intent...)}, nil
 }
 
 // executeApplicationCrossStatistics keeps the internal statistics call in the
