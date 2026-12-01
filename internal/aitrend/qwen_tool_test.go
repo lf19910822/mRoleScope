@@ -304,6 +304,91 @@ func TestQwenIntentProviderUsesServerDeterminedServiceTagsInPlannerPrompt(t *tes
 	}
 }
 
+func TestQwenIntentProviderSendsTrendSpecificAgentSchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var body struct {
+			ResponseFormat qwenTrendResponseFormat `json:"response_format"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body.ResponseFormat.JSONSchema == nil {
+			t.Fatal("Agent response format does not include a JSON Schema")
+		}
+		if !agentSchemaRequiresTrendIntent(body.ResponseFormat.JSONSchema.Schema) {
+			t.Fatalf("Agent schema does not require trend_intent for trend mode: %s", body.ResponseFormat.JSONSchema.Schema)
+		}
+		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-agent-v1","response_modes":["trend"],"trend_intent":{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"databases","dimension":"technology","expressions":["mysql"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":1}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}}`}, 4, 2)
+	}))
+	defer server.Close()
+	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	history := []ToolConversation{{
+		Calls:   []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[{"dimension":"technology","value":"mysql","range":"month"}]`)}},
+		Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Available: true, Payload: json.RawMessage(`[{"curve":{"dimension":"technology","value":"mysql"},"average_daily_active_jobs":12}]`)}},
+	}}
+	if _, err := provider.AnalyzeIntentTurn(withServiceTags(context.Background(), []ServiceTag{ServiceTagTrend}), "哪些数据库正在被使用？", nil, history, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentSchemaForGuidanceServiceTagsAllowsIntentFreeEnvelope(t *testing.T) {
+	if agentSchemaRequiresTrendIntent(json.RawMessage(agentSchemaForServiceTags([]ServiceTag{ServiceTagGuidance}))) {
+		t.Fatal("guidance schema unexpectedly requires trend_intent")
+	}
+}
+
+func TestQwenIntentProviderRequestsEvidenceAfterInitialTrendContractCorrection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var body struct {
+			Messages []qwenTrendMessage `json:"messages"`
+			Tools    []qwenTool         `json:"tools"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Tools) == 0 {
+			t.Fatal("initial trend correction did not keep planning tools available")
+		}
+		if len(body.Messages) != 2 || !strings.Contains(body.Messages[1].Content, "请先调用必要的正式值或趋势摘要工具") || strings.Contains(body.Messages[1].Content, "请只返回修正后的 JSON") {
+			t.Fatalf("initial trend correction asked for final JSON instead of evidence: %#v", body.Messages)
+		}
+		writeQwenResponse(writer, map[string]any{"content": "", "tool_calls": []any{map[string]any{
+			"id": "call-summary", "type": "function",
+			"function": map[string]string{"name": string(ToolBatchTrendSummary), "arguments": `[{"dimension":"technology","value":"mysql","range":"month"}]`},
+		}}}, 4, 2)
+	}))
+	defer server.Close()
+	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	correction := &ContractError{Code: ErrorMissingField, Field: "trend_intent", Message: "trend mode requires a trend Intent"}
+	turn, err := provider.AnalyzeIntentTurn(withServiceTags(context.Background(), []ServiceTag{ServiceTagTrend}), "哪些数据库正在被使用？", correction, nil, true)
+	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolBatchTrendSummary {
+		t.Fatalf("corrected turn = %#v err=%v", turn, err)
+	}
+}
+
+func agentSchemaRequiresTrendIntent(raw json.RawMessage) bool {
+	var schema struct {
+		Required   []string `json:"required"`
+		Properties map[string]struct {
+			Type string `json:"type"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return false
+	}
+	intent, exists := schema.Properties["trend_intent"]
+	return exists && intent.Type == "object" && stringSliceContains(schema.Required, "trend_intent")
+}
+
+func stringSliceContains(values []string, expected string) bool {
+	for _, value := range values {
+		if value == expected {
+			return true
+		}
+	}
+	return false
+}
+
 func TestQwenIntentProviderMapsClassificationFailures(t *testing.T) {
 	tests := []struct {
 		name       string

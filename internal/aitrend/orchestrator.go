@@ -373,7 +373,7 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 			if !ok {
 				return result, decodeErr
 			}
-			if len(history) == 0 && recoverInitialAgentContract(contractErr) {
+			if len(history) == 0 && !serviceTagsContain(orchestrator.ServiceTags, ServiceTagTrend) && recoverInitialAgentContract(contractErr) {
 				result.AgentResponse = AgentResponse{ContractVersion: AgentContractVersionV1, ResponseModes: []ResponseMode{ResponseModeGuidance}}
 				result.AIAttempts = modelTurns + 1
 				return result, nil
