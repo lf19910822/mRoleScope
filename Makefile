@@ -46,6 +46,7 @@ deploy-config-check:
 		deploy/remote-development/mrolescope-cert-renew \
 		deploy/remote-development/mrolescope-deploy \
 		deploy/remote-development/mrolescope-test-api-deploy \
+		deploy/remote-development/mrolescope-test-api-debug \
 		deploy/remote-development/mrolescope-operations \
 		deploy/remote-development/mrolescope-sync \
 		deploy/remote-development/mrolescope-analysis \
@@ -71,6 +72,8 @@ deploy-config-check:
 	bash scripts/check-remote-test-api-deployment.sh
 	bash scripts/test-mrolescope-deploy-web-edge.sh
 	bash scripts/test-mrolescope-test-api-deploy.sh
+	bash scripts/test-mrolescope-test-api-debug.sh
+	bash scripts/test-toggle-remote-test-api-debug.sh
 	bash scripts/test-mrolescope-deploy-image-cleanup.sh
 	bash scripts/test-release-remote-development.sh
 	bash scripts/test-deployment-asset-fingerprint.sh

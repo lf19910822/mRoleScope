@@ -12,6 +12,7 @@ readonly COMPOSE_DESTINATION='/opt/mrolescope/remote-development.compose.yaml'
 readonly TEST_API_COMPOSE_DESTINATION='/opt/mrolescope/remote-test-api.compose.yaml'
 readonly HELPER_DESTINATION='/usr/local/sbin/mrolescope-deploy'
 readonly TEST_API_HELPER_DESTINATION='/usr/local/sbin/mrolescope-test-api-deploy'
+readonly TEST_API_DEBUG_HELPER_DESTINATION='/usr/local/sbin/mrolescope-test-api-debug'
 readonly SYNC_HELPER_DESTINATION='/usr/local/sbin/mrolescope-sync'
 readonly ANALYSIS_HELPER_DESTINATION='/usr/local/sbin/mrolescope-analysis'
 readonly BACKFILL_HELPER_DESTINATION='/usr/local/sbin/mrolescope-backfill-versioned-content'
@@ -156,6 +157,7 @@ download_asset 'deploy/remote-development/compose.yaml' "$staging_dir/compose.ya
 download_asset 'deploy/remote-development/test-api.compose.yaml' "$staging_dir/test-api.compose.yaml"
 download_asset 'deploy/remote-development/mrolescope-deploy' "$staging_dir/mrolescope-deploy"
 download_asset 'deploy/remote-development/mrolescope-test-api-deploy' "$staging_dir/mrolescope-test-api-deploy"
+download_asset 'deploy/remote-development/mrolescope-test-api-debug' "$staging_dir/mrolescope-test-api-debug"
 download_asset 'deploy/remote-development/mrolescope-sync' "$staging_dir/mrolescope-sync"
 download_asset 'deploy/remote-development/mrolescope-analysis' "$staging_dir/mrolescope-analysis"
 download_asset 'deploy/remote-development/mrolescope-backfill-versioned-content' "$staging_dir/mrolescope-backfill-versioned-content"
@@ -182,6 +184,7 @@ download_asset 'deploy/remote-development/mrolescope-ai-plus-expand.service' "$s
 download_asset 'deploy/remote-development/mrolescope-ai-plus-publish.service' "$staging_dir/mrolescope-ai-plus-publish.service"
 bash -n "$staging_dir/mrolescope-deploy"
 bash -n "$staging_dir/mrolescope-test-api-deploy"
+bash -n "$staging_dir/mrolescope-test-api-debug"
 bash -n "$staging_dir/mrolescope-sync"
 bash -n "$staging_dir/mrolescope-analysis"
 bash -n "$staging_dir/mrolescope-backfill-versioned-content"
@@ -213,6 +216,7 @@ install -o root -g root -m 0644 "$staging_dir/compose.yaml" "$COMPOSE_DESTINATIO
 install -o root -g root -m 0644 "$staging_dir/test-api.compose.yaml" "$TEST_API_COMPOSE_DESTINATION"
 install -o root -g root -m 0750 "$staging_dir/mrolescope-deploy" "$HELPER_DESTINATION"
 install -o root -g root -m 0750 "$staging_dir/mrolescope-test-api-deploy" "$TEST_API_HELPER_DESTINATION"
+install -o root -g root -m 0750 "$staging_dir/mrolescope-test-api-debug" "$TEST_API_DEBUG_HELPER_DESTINATION"
 install -o root -g root -m 0750 "$staging_dir/mrolescope-sync" "$SYNC_HELPER_DESTINATION"
 install -o root -g root -m 0750 "$staging_dir/mrolescope-analysis" "$ANALYSIS_HELPER_DESTINATION"
 install -o root -g root -m 0750 "$staging_dir/mrolescope-backfill-versioned-content" "$BACKFILL_HELPER_DESTINATION"
@@ -251,7 +255,7 @@ rm -f /etc/systemd/system/mrolescope-ai-flash-trial.service
 sudoers_candidate="$staging_dir/mrolescope-deploy.sudoers"
 printf '%s\n' \
   '# Root-owned helpers validate all arguments before invoking Docker or systemd.' \
-  'mrolescope-deploy ALL=(root) NOPASSWD: /usr/local/sbin/mrolescope-deploy *, /usr/local/sbin/mrolescope-test-api-deploy *, /usr/local/sbin/mrolescope-operations *' \
+  'mrolescope-deploy ALL=(root) NOPASSWD: /usr/local/sbin/mrolescope-deploy *, /usr/local/sbin/mrolescope-test-api-deploy *, /usr/local/sbin/mrolescope-test-api-debug *, /usr/local/sbin/mrolescope-operations *' \
   >"$sudoers_candidate"
 chmod 0440 "$sudoers_candidate"
 visudo -cf "$sudoers_candidate" >/dev/null

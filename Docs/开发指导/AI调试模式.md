@@ -60,6 +60,22 @@ CIDR、整段内网或任意容器来源；普通部署不会传入该变量。�
 
 调试输出可能包含用户查询和模型上下文，只能写入受控本地文件，排障结束后删除。系统会递归替换 `authorization`、`api_key`、`token`、`password`、`secret`、`database_url`、`invite_code` 等凭据字段；不要把输出复制到公开日志、工单或聊天中。API 请求头、环境变量、数据库连接串不会作为调试事件记录。
 
-完成排障后关闭 `MROLESCOPE_AI_DEBUG_ENABLED` 并重启 API。不要把该入口暴露到公网，也不要在生产环境启用。
+完成排障后关闭 `MROLESCOPE_AI_DEBUG_ENABLED` 并重启 API。对已经安装受控
+测试 API DEBUG 助手的测试环境，不要手工编辑运行时环境文件，也不需要重新构建或
+发布 API 镜像；从审阅过的本机工作区运行：
+
+```bash
+scripts/toggle-remote-test-api-debug.sh enable
+# 在受控排障结束后：
+scripts/toggle-remote-test-api-debug.sh disable
+```
+
+该命令只会重建 CVM 的 loopback-only `api-test` 容器，复用其 `current.env` 已验证的
+immutable digest，并检查健康状态与 `127.0.0.1:18080` 绑定。首次采用这项能力前，仍须
+先通过一次正常的 `--deploy-test-api` 测试发布安装 root-owned helper；这不是每一次
+开关操作都要做的步骤。若切换验证失败，助手会恢复此前的 DEBUG 状态和同一 digest，
+并留下不含运行时配置内容的受限操作记录。
+
+不要把该入口暴露到公网，也不要在生产环境启用。
 
 Langfuse 使用 Hobby 计划时，平台默认提供最近 30 天的数据访问；本项目不宣称实现 7 天自动删除。上传失败或 20 秒 flush 超时不会阻断本地 Debug 结果，NDJSON 会记录失败状态。
