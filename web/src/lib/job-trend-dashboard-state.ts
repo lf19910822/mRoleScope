@@ -104,6 +104,7 @@ export interface TrendDashboardState {
   applyCurve(id: string, override?: TrendCurveRequestOverride): Promise<void>
   changeDimension(id: string, dimension: TrendDimension): boolean
   customRange?: TrendCustomRange
+  findCurve(condition: TrendCondition): TrendCurveRow | undefined
   range: TrendRange
   refresh(): Promise<void>
   removeCurve(id: string): boolean
@@ -185,7 +186,7 @@ function isFormalTrendDimension(dimension: TrendDimension): boolean {
   return dimension !== 'location'
 }
 
-function isCompleteTrendCondition(condition: TrendCondition): boolean {
+export function isCompleteTrendCondition(condition: TrendCondition): boolean {
   if (condition.value.trim() === '') return false
   return (
     (condition.dimension !== 'education' && condition.dimension !== 'experience') ||
@@ -509,6 +510,12 @@ export function createTrendDashboardState(
       return true
     },
     customRange: persisted?.customRange,
+    findCurve(condition: TrendCondition): TrendCurveRow | undefined {
+      const normalized = copiedCondition(condition)
+      return state.rows.find(
+        (row) => normalizedCurveKey(row.condition) === normalizedCurveKey(normalized),
+      )
+    },
     range: persisted?.range ?? 'week',
     async refresh(): Promise<void> {
       await Promise.all(

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   createTrendDashboardState,
+  isCompleteTrendCondition,
   type TrendRequestClient,
   type TrendSeries,
 } from '../job-trend-dashboard-state'
@@ -33,6 +34,73 @@ function deferred<T>() {
 }
 
 describe('trend dashboard state', () => {
+  it('finds an existing curve with the same normalized condition and exposes completeness', () => {
+    const dashboard = createTrendDashboardState(client)
+    const technology = dashboard.addCurve({
+      dimension: 'technology',
+      includeSecondary: false,
+      operator: '',
+      value: 'PostgreSQL',
+    })
+    const jobFamily = dashboard.addCurve({
+      dimension: 'job_family',
+      includeSecondary: true,
+      operator: '',
+      value: 'backend',
+    })
+    if (technology === null || jobFamily === null) throw new Error('test curves were not added')
+
+    expect(
+      dashboard.findCurve({
+        dimension: 'technology',
+        includeSecondary: false,
+        operator: '',
+        value: ' postgresql ',
+      }),
+    ).toMatchObject({ id: technology.id })
+    expect(
+      dashboard.findCurve({
+        dimension: 'job_family',
+        includeSecondary: false,
+        operator: '',
+        value: 'backend',
+      }),
+    ).toBeUndefined()
+    expect(
+      dashboard.findCurve({
+        dimension: 'job_family',
+        includeSecondary: true,
+        operator: '',
+        value: 'backend',
+      }),
+    ).toMatchObject({ id: jobFamily.id })
+
+    expect(
+      isCompleteTrendCondition({
+        dimension: 'technology',
+        includeSecondary: false,
+        operator: '',
+        value: '',
+      }),
+    ).toBe(false)
+    expect(
+      isCompleteTrendCondition({
+        dimension: 'experience',
+        includeSecondary: false,
+        operator: '',
+        value: '3',
+      }),
+    ).toBe(false)
+    expect(
+      isCompleteTrendCondition({
+        dimension: 'experience',
+        includeSecondary: false,
+        operator: 'gte',
+        value: '3',
+      }),
+    ).toBe(true)
+  })
+
   it('starts at the current week and accepts at most eight distinct normalized curves', () => {
     const dashboard = createTrendDashboardState(client)
 

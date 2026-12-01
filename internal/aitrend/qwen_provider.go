@@ -212,7 +212,7 @@ func (provider *QwenIntentProvider) AnalyzeIntentUsage(ctx context.Context, quer
 		Model: "qwen-plus",
 		ResponseFormat: &qwenTrendResponseFormat{
 			Type:       "json_schema",
-			JSONSchema: &qwenTrendJSONSchema{Name: AgentContractVersionV1, Strict: true, Schema: json.RawMessage(AgentSchemaV1())},
+			JSONSchema: &qwenTrendJSONSchema{Name: AgentContractVersionV1, Strict: true, Schema: json.RawMessage(agentSchemaForServiceTags(serviceTagsFromContext(ctx)))},
 		},
 		Temperature: 0,
 	})
@@ -367,7 +367,7 @@ func (provider *QwenIntentProvider) AnalyzeIntentTurn(ctx context.Context, query
 	if canFinish || !allowTools || (correction != nil && len(history) > 0) {
 		requestBody.ResponseFormat = &qwenTrendResponseFormat{
 			Type:       "json_schema",
-			JSONSchema: &qwenTrendJSONSchema{Name: AgentContractVersionV1, Strict: true, Schema: json.RawMessage(AgentSchemaV1())},
+			JSONSchema: &qwenTrendJSONSchema{Name: AgentContractVersionV1, Strict: true, Schema: json.RawMessage(agentSchemaForServiceTags(serviceTagsFromContext(ctx)))},
 		}
 		requestBody.ResultFormat = ""
 	}
@@ -466,6 +466,8 @@ func toolLoopUserPrompt(query string, correction *ContractError, history []ToolC
 	if correction != nil {
 		if correction.Field == "cross_statistics" {
 			return value + "\n\n交叉统计由应用根据已确认范围执行；不要调用或构造 query_current_job_statistics 参数。请继续完成允许的目录或趋势摘要工具调用。"
+		} else if len(history) == 0 && serviceTagsContain(serviceTags, ServiceTagTrend) {
+			value += "\n\n修正上一版输出：字段 " + correction.Field + " 无效（" + correction.Message + "）。当前尚无趋势摘要证据，请先调用必要的目录或趋势摘要工具；在获得趋势摘要前不要返回最终 Intent。"
 		} else {
 			value += "\n\n修正上一版输出：字段 " + correction.Field + " 无效（" + correction.Message + "）。请只返回修正后的 JSON。"
 		}

@@ -46,6 +46,7 @@ import {
   trendCurveLabel,
   trendPalette,
 } from '@/lib/job-trend-chart'
+import { scrollConfigurationRailCardIntoView } from '@/lib/configuration-rail-focus'
 import { createAITrendDraftState } from '@/lib/ai-trend-draft-state'
 import { useJobTrendDashboard } from '@/lib/job-trend-dashboard'
 import { createTrendDrilldownState } from '@/lib/job-trend-drilldown-state'
@@ -56,6 +57,7 @@ import {
   supportsTrendEvents,
   trendEventTypeLabel,
 } from '@/lib/job-trend-event-state'
+import { isCompleteTrendCondition } from '@/lib/job-trend-dashboard-state'
 import type {
   TrendComparison,
   TrendCurveRow,
@@ -90,6 +92,13 @@ const filterOptionsError = ref('')
 const curveFeedback = ref('')
 const highlightIncompleteCurves = ref(false)
 const focusedCurveId = ref('')
+const curveList = ref<HTMLOListElement | null>(null)
+const aiDraftActionTooltip = ref<{
+  below: boolean
+  left: number
+  text: string
+  top: number
+}>()
 const filterOptions = ref<FilterOptionsResponse>({
   activity_states: [],
   education_levels: [],
@@ -116,6 +125,7 @@ let detailRequest = 0
 let comparisonRequest = 0
 let sheetPointerID: number | undefined
 let sheetPointerStartY = 0
+let aiDraftActionTooltipTimer: number | undefined
 
 const rangeOptions: Array<{ label: string; value: TrendRange }> = [
   { label: '本周', value: 'week' },
@@ -214,35 +224,11 @@ const aiChatReply = computed(() => {
   if (aiTrend.status === 'stopped') return '分析已停止，已保留目前拿到的结果。'
   return ''
 })
-const matchTooltip = ref<{ text: string; x: number; y: number; below: boolean }>()
-
-function showMatchTooltip(event: MouseEvent | FocusEvent, text: string): void {
-  const target = event.currentTarget as HTMLElement | null
-  if (!target) return
-  const rect = target.getBoundingClientRect()
-  const below = rect.top < 72
-  const edge = Math.max(110, window.innerWidth - 110)
-  const x = Math.min(edge, Math.max(110, rect.left + rect.width / 2))
-  matchTooltip.value = { text, x, y: below ? rect.bottom + 8 : rect.top - 8, below }
-}
-
-function hideMatchTooltip(): void {
-  matchTooltip.value = undefined
-}
-
 function aiCurveColor(index: number): string {
   const curves = aiTrend.draft?.curves ?? []
   const curve = curves[index]
   if (!curve) return trendPalette[0]!
-  const existing = dashboard.rows.find((row) => {
-    const condition = row.appliedCondition ?? row.condition
-    return (
-      condition.dimension === curve.condition.dimension &&
-      condition.value === curve.condition.value &&
-      condition.operator === curve.condition.operator &&
-      condition.includeSecondary === curve.condition.includeSecondary
-    )
-  })
+  const existing = dashboard.findCurve(curve.condition)
   if (existing) return trendCurveColor(existing)
 
   const usedIDs = new Set(dashboard.rows.map((row) => row.id))
@@ -250,15 +236,7 @@ function aiCurveColor(index: number): string {
   for (let current = 0; current <= index; current += 1) {
     const candidate = curves[current]
     if (!candidate?.selected) continue
-    const alreadyExists = dashboard.rows.some((row) => {
-      const condition = row.appliedCondition ?? row.condition
-      return (
-        condition.dimension === candidate.condition.dimension &&
-        condition.value === candidate.condition.value &&
-        condition.operator === candidate.condition.operator &&
-        condition.includeSecondary === candidate.condition.includeSecondary
-      )
-    })
+    const alreadyExists = dashboard.findCurve(candidate.condition) !== undefined
     if (alreadyExists) continue
     while (usedIDs.has(`trend-${ordinal}`)) ordinal += 1
     if (current === index) return trendPalette[(ordinal - 1) % trendPalette.length] ?? trendPalette[0]!
@@ -266,24 +244,6 @@ function aiCurveColor(index: number): string {
     ordinal += 1
   }
   return trendPalette[0]!
-}
-
-function aiMatchSymbol(status: AITrendDraftCurve['match_status']): string {
-  switch (status) {
-    case 'exact': return '✓'
-    case 'alias': return '≈'
-    case 'expansion': return '+'
-    default: return '?'
-  }
-}
-
-function aiMatchDescription(status: AITrendDraftCurve['match_status']): string {
-  switch (status) {
-    case 'exact': return '精确匹配：用户表达与正式值一致。'
-    case 'alias': return '别名匹配：用户表达通过已知别名映射到正式值。'
-    case 'expansion': return '扩展推荐：不是精确匹配，但来自更宽的正式类别。'
-    default: return '可能匹配：根据相似度保留，建议确认。'
-  }
 }
 
 function aiDraftValueOptions(curve: AITrendDraftCurve): SelectOption[] {
@@ -353,6 +313,82 @@ function updateAIDraftSecondary(curve: AITrendDraftCurve, value: boolean): void 
 
 function removeAIDraftCurve(index: number): void {
   aiTrend.draft?.curves.splice(index, 1)
+}
+
+function canApplyAIDraftCurve(curve: AITrendDraftCurve): boolean {
+  return isCompleteTrendCondition(curve.condition)
+}
+
+function aiDraftActionTooltipText(curve: AITrendDraftCurve): string {
+  return canApplyAIDraftCurve(curve) ? '应用该条' : '配置缺失'
+}
+
+function clearAIDraftActionTooltipTimer(): void {
+  if (aiDraftActionTooltipTimer === undefined) return
+  window.clearTimeout(aiDraftActionTooltipTimer)
+  aiDraftActionTooltipTimer = undefined
+}
+
+function showAIDraftActionTooltip(anchor: HTMLElement, curve: AITrendDraftCurve): void {
+  const bounds = anchor.getBoundingClientRect()
+  const below = bounds.top < 54
+  aiDraftActionTooltip.value = {
+    below,
+    left: bounds.left + bounds.width / 2,
+    text: aiDraftActionTooltipText(curve),
+    top: below ? bounds.bottom + 8 : bounds.top - 8,
+  }
+}
+
+function scheduleAIDraftActionTooltip(event: MouseEvent, curve: AITrendDraftCurve): void {
+  clearAIDraftActionTooltipTimer()
+  const anchor = event.currentTarget
+  if (!(anchor instanceof HTMLElement)) return
+  aiDraftActionTooltipTimer = window.setTimeout(() => {
+    aiDraftActionTooltipTimer = undefined
+    showAIDraftActionTooltip(anchor, curve)
+  }, 500)
+}
+
+function showFocusedAIDraftActionTooltip(event: FocusEvent, curve: AITrendDraftCurve): void {
+  clearAIDraftActionTooltipTimer()
+  const anchor = event.currentTarget
+  if (anchor instanceof HTMLElement) showAIDraftActionTooltip(anchor, curve)
+}
+
+function hideAIDraftActionTooltip(): void {
+  clearAIDraftActionTooltipTimer()
+  aiDraftActionTooltip.value = undefined
+}
+
+function openConfigurationForCurve(row: TrendCurveRow): void {
+  if (window.innerWidth > 760) {
+    configurationManuallyToggled.value = true
+    configurationExpanded.value = true
+  } else {
+    mobileConfigurationOpen.value = true
+  }
+  focusCurveCard(row)
+}
+
+function applyAIDraftCurve(curve: AITrendDraftCurve): void {
+  if (!canApplyAIDraftCurve(curve)) return
+
+  const existing = dashboard.findCurve(curve.condition)
+  if (existing !== undefined) {
+    openConfigurationForCurve(existing)
+    return
+  }
+
+  const row = dashboard.addCurve(curve.condition)
+  if (row === null) {
+    curveFeedback.value = '最多添加 8 条曲线。'
+    return
+  }
+
+  curveFeedback.value = ''
+  openConfigurationForCurve(row)
+  void dashboard.applyCurve(row.id)
 }
 
 function submitAIExample(value: string): void {
@@ -450,10 +486,7 @@ function isComparableDimension(dimension: TrendDimension): boolean {
 }
 
 function isCurveComplete(row: TrendCurveRow): boolean {
-  return (
-    row.condition.value.trim() !== '' &&
-    (!isComparableDimension(row.condition.dimension) || row.condition.operator !== '')
-  )
+  return isCompleteTrendCondition(row.condition)
 }
 
 function clearCompletedBatchPrompt(): void {
@@ -545,7 +578,7 @@ function focusCurveCard(row: TrendCurveRow | undefined): void {
   void nextTick().then(() => {
     const target = document.querySelector<HTMLElement>(`[data-testid="curve-card-${row.id}"]`)
     if (target === null) return
-    target.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+    if (curveList.value !== null) scrollConfigurationRailCardIntoView(curveList.value, target)
     target.focus({ preventScroll: true })
   })
 }
@@ -957,6 +990,7 @@ watch(
 
 onBeforeUnmount(() => {
   aiTrend.dispose()
+  hideAIDraftActionTooltip()
   window.removeEventListener('keydown', handleEscape)
   window.removeEventListener('resize', handleViewportResize)
   document.body.style.overflow = ''
@@ -1212,19 +1246,6 @@ onBeforeUnmount(() => {
                       @update:value="updateAIDraftOperator(curve, $event)"
                     />
                   </div>
-                  <span
-                    class="job-trend-view__ai-match"
-                    :class="`is-${curve.match_status}`"
-                    :aria-label="aiMatchDescription(curve.match_status)"
-                    :data-tooltip="aiMatchDescription(curve.match_status)"
-                    role="img"
-                    tabindex="0"
-                    @blur="hideMatchTooltip"
-                    @focus="showMatchTooltip($event, aiMatchDescription(curve.match_status))"
-                    @mouseenter="showMatchTooltip($event, aiMatchDescription(curve.match_status))"
-                    @mouseleave="hideMatchTooltip"
-                    >{{ aiMatchSymbol(curve.match_status) }}</span
-                  >
                   <button
                     class="job-trend-view__ai-remove"
                     type="button"
@@ -1233,6 +1254,40 @@ onBeforeUnmount(() => {
                   >
                     ×
                   </button>
+                  <span
+                    class="job-trend-view__ai-apply-anchor"
+                    :aria-disabled="canApplyAIDraftCurve(curve) ? undefined : 'true'"
+                    :aria-label="
+                      canApplyAIDraftCurve(curve) ? undefined : aiDraftActionTooltipText(curve)
+                    "
+                    :role="canApplyAIDraftCurve(curve) ? undefined : 'button'"
+                    :tabindex="canApplyAIDraftCurve(curve) ? undefined : 0"
+                    @mouseenter="scheduleAIDraftActionTooltip($event, curve)"
+                    @mouseleave="hideAIDraftActionTooltip"
+                    @focusin="showFocusedAIDraftActionTooltip($event, curve)"
+                    @focusout="hideAIDraftActionTooltip"
+                  >
+                    <button
+                      class="job-trend-view__ai-apply-one"
+                      type="button"
+                      :disabled="!canApplyAIDraftCurve(curve)"
+                      :aria-describedby="
+                        aiDraftActionTooltip ? 'ai-draft-apply-tooltip' : undefined
+                      "
+                      :aria-label="aiDraftActionTooltipText(curve)"
+                      @click="applyAIDraftCurve(curve)"
+                    >
+                      <svg
+                        class="job-trend-view__ai-apply-icon"
+                        viewBox="0 0 20 20"
+                        aria-hidden="true"
+                      >
+                        <path d="M3.5 10h8.25" />
+                        <path d="m8.75 6.75 3.25 3.25-3.25 3.25" />
+                        <path d="M16 4.5v11" />
+                      </svg>
+                    </button>
+                  </span>
                 </div>
               </article>
             </div>
@@ -1938,7 +1993,11 @@ onBeforeUnmount(() => {
           {{ curveFeedback }}
         </p>
 
-        <ol v-if="dashboard.rows.length" class="job-trend-view__curve-list">
+        <ol
+          v-if="dashboard.rows.length"
+          ref="curveList"
+          class="job-trend-view__curve-list"
+        >
           <li
             v-for="(row, index) in dashboard.rows"
             :key="row.id"
@@ -2107,13 +2166,14 @@ onBeforeUnmount(() => {
   </main>
   <Teleport to="body">
     <div
-      v-if="matchTooltip"
-      class="job-trend-view__ai-match-tooltip"
-      :class="{ 'is-below': matchTooltip.below }"
-      :style="{ left: `${matchTooltip.x}px`, top: `${matchTooltip.y}px` }"
+      v-if="aiDraftActionTooltip"
+      id="ai-draft-apply-tooltip"
+      class="job-trend-view__ai-draft-action-tooltip"
+      :class="{ 'is-below': aiDraftActionTooltip.below }"
+      :style="{ left: `${aiDraftActionTooltip.left}px`, top: `${aiDraftActionTooltip.top}px` }"
       role="tooltip"
     >
-      {{ matchTooltip.text }}
+      {{ aiDraftActionTooltip.text }}
     </div>
   </Teleport>
 </template>
@@ -2364,10 +2424,8 @@ onBeforeUnmount(() => {
   gap: 0;
   list-style: none;
   margin: 0;
-  max-height: 260px;
   max-width: 100%;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow-x: clip;
   padding: 4px 13px;
   width: 100%;
 }
@@ -2437,7 +2495,7 @@ onBeforeUnmount(() => {
   height: 100%;
   max-width: 100%;
   min-width: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
   overflow-y: auto;
   padding: 0;
   scrollbar-width: thin;
@@ -2482,7 +2540,7 @@ onBeforeUnmount(() => {
   margin-top: 2px;
   max-width: 100%;
   min-width: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .job-trend-view__ai-chat-duration {
@@ -2644,7 +2702,7 @@ onBeforeUnmount(() => {
   gap: 10px;
   grid-column: 1;
   grid-row: 1;
-  grid-template-columns: 32px minmax(140px, 0.85fr) minmax(250px, 2fr) 24px 20px;
+  grid-template-columns: 32px minmax(140px, 0.85fr) minmax(250px, 2fr) 24px 28px;
   min-width: 0;
   padding: 6px 0 6px 20px;
 }
@@ -2714,51 +2772,6 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
 }
-.job-trend-view__ai-match {
-  align-items: center;
-  cursor: help;
-  display: inline-flex;
-  flex: 0 0 20px;
-  font-size: 1rem;
-  font-weight: 850;
-  height: 20px;
-  justify-content: center;
-  line-height: 1;
-  position: relative;
-  width: 20px;
-}
-.job-trend-view__ai-match-tooltip {
-  background: #173943;
-  border-radius: 7px;
-  box-shadow: 0 8px 20px -12px rgba(8, 46, 58, 0.85);
-  color: #fff;
-  font-size: 0.68rem;
-  font-weight: 500;
-  line-height: 1.45;
-  padding: 7px 9px;
-  pointer-events: none;
-  position: fixed;
-  text-align: left;
-  transform: translate(-50%, -100%);
-  white-space: normal;
-  width: 210px;
-  z-index: 10000;
-}
-.job-trend-view__ai-match-tooltip.is-below {
-  transform: translate(-50%, 0);
-}
-.job-trend-view__ai-match.is-exact {
-  color: #14784e;
-}
-.job-trend-view__ai-match.is-alias {
-  color: #4268a1;
-}
-.job-trend-view__ai-match.is-possible {
-  color: #94600d;
-}
-.job-trend-view__ai-match.is-expansion {
-  color: #7250a4;
-}
 .job-trend-view__ai-remove {
   background: transparent;
   border: 0;
@@ -2770,6 +2783,85 @@ onBeforeUnmount(() => {
 }
 .job-trend-view__ai-remove:hover {
   color: #a8424d;
+}
+.job-trend-view__ai-apply-anchor {
+  display: inline-flex;
+  height: 28px;
+  width: 28px;
+}
+.job-trend-view__ai-apply-anchor:focus-visible {
+  border-radius: 8px;
+  box-shadow: 0 0 0 3px rgba(0, 114, 178, 0.2);
+  outline: 0;
+}
+.job-trend-view__ai-apply-one {
+  align-items: center;
+  background: rgba(0, 114, 178, 0.08);
+  border: 1px solid rgba(0, 114, 178, 0.22);
+  border-radius: 8px;
+  color: #0072b2;
+  cursor: pointer;
+  display: inline-flex;
+  height: 28px;
+  justify-content: center;
+  line-height: 1;
+  padding: 0;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease;
+  width: 28px;
+}
+.job-trend-view__ai-apply-one:hover:not(:disabled) {
+  background: rgba(0, 114, 178, 0.14);
+  border-color: rgba(0, 114, 178, 0.42);
+  color: #005f86;
+}
+.job-trend-view__ai-apply-one:focus-visible {
+  box-shadow: 0 0 0 3px rgba(0, 114, 178, 0.2);
+  outline: 0;
+}
+.job-trend-view__ai-apply-one:disabled {
+  background: rgba(196, 209, 213, 0.14);
+  border-color: #d9e4e7;
+  color: #c4d1d5;
+  cursor: not-allowed;
+}
+.job-trend-view__ai-apply-icon {
+  fill: none;
+  height: 18px;
+  overflow: visible;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.55;
+  transition: transform 160ms ease;
+  width: 18px;
+}
+.job-trend-view__ai-apply-one:hover:not(:disabled) .job-trend-view__ai-apply-icon {
+  transform: translateX(1px);
+}
+.job-trend-view__ai-draft-action-tooltip {
+  background: #173943;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  box-shadow: 0 8px 18px rgba(16, 47, 59, 0.16);
+  color: #fff;
+  font-size: 0.71rem;
+  font-weight: 700;
+  left: 0;
+  line-height: 1;
+  padding: 7px 9px;
+  pointer-events: none;
+  position: fixed;
+  top: 0;
+  transform: translate(-50%, -100%);
+  white-space: nowrap;
+  z-index: 1100;
+}
+.job-trend-view__ai-draft-action-tooltip.is-below {
+  transform: translate(-50%, 0);
 }
 .job-trend-view__ai-result-actions {
   border-top: 1px solid var(--ai-rule);
@@ -4178,6 +4270,10 @@ onBeforeUnmount(() => {
     align-items: stretch;
     flex-direction: column;
   }
+  .job-trend-view__ai-remove,
+  .job-trend-view__ai-apply-anchor {
+    justify-self: end;
+  }
   .job-trend-view__ai-result-actions {
     align-items: flex-start;
     flex-direction: column;
@@ -4305,6 +4401,11 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .job-trend-view__ai-apply-one,
+  .job-trend-view__ai-apply-icon {
+    transition: none;
+  }
+
   .job-trend-view {
     transition-duration: 140ms !important;
   }

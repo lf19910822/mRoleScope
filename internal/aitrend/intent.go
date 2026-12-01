@@ -2,6 +2,7 @@ package aitrend
 
 import (
 	_ "embed"
+	"encoding/json"
 	"strings"
 )
 
@@ -23,6 +24,47 @@ var intentPlanningPromptV1 string
 func IntentSchemaV1() string { return intentSchemaV1 }
 
 func AgentSchemaV1() string { return agentSchemaV1 }
+
+// agentSchemaForServiceTags derives the final-response schema from the
+// server-owned classification. The base schema intentionally permits a pure
+// guidance response without an Intent; a trend-classified request must not.
+func agentSchemaForServiceTags(tags []ServiceTag) string {
+	if !serviceTagsContain(tags, ServiceTagTrend) {
+		return agentSchemaV1
+	}
+
+	var schema map[string]any
+	if err := json.Unmarshal([]byte(agentSchemaV1), &schema); err != nil {
+		return agentSchemaV1
+	}
+	required, _ := schema["required"].([]any)
+	if !schemaHasRequiredField(required, "trend_intent") {
+		schema["required"] = append(required, "trend_intent")
+	}
+	properties, ok := schema["properties"].(map[string]any)
+	if !ok {
+		return agentSchemaV1
+	}
+	trendIntent, ok := properties["trend_intent"].(map[string]any)
+	if !ok {
+		return agentSchemaV1
+	}
+	trendIntent["type"] = "object"
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		return agentSchemaV1
+	}
+	return string(encoded)
+}
+
+func schemaHasRequiredField(fields []any, wanted string) bool {
+	for _, field := range fields {
+		if field == wanted {
+			return true
+		}
+	}
+	return false
+}
 
 func AgentContextV1() string { return agentContextV1 }
 

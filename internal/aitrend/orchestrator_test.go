@@ -55,6 +55,82 @@ func TestOrchestratorFallsBackToGuidanceAfterInitialInvalidAgentResponse(t *test
 	}
 }
 
+func TestOrchestratorRetriesIncompleteInitialTrendAgentResponse(t *testing.T) {
+	intent := validIntent()
+	encoded, err := json.Marshal(AgentResponse{
+		ContractVersion: AgentContractVersionV1,
+		ResponseModes:   []ResponseMode{ResponseModeTrend},
+		TrendIntent:     &intent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		{Intent: []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["trend"]}`)},
+		{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"mysql","range":"month"}]`)}}},
+		{Intent: encoded},
+	}}
+	registry, err := NewToolRegistry([]ToolDefinition{{Name: ToolBatchTrendSummary, Handler: func(context.Context, json.RawMessage) (json.RawMessage, error) {
+		return []byte(`[{"curve":{"dimension":"technology","value":"mysql"},"average_daily_active_jobs":12}]`), nil
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := make([]StreamEvent, 0)
+	result, err := (Orchestrator{
+		ToolAnalyzer: provider,
+		Registry:     registry,
+		ServiceTags:  []ServiceTag{ServiceTagTrend},
+		Emit: func(event StreamEvent) error {
+			steps = append(steps, event)
+			return nil
+		},
+	}).RunWithInput(context.Background(), "哪些数据库正在被使用？")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AgentResponse.TrendIntent == nil || len(result.AgentResponse.ResponseModes) != 1 || result.AgentResponse.ResponseModes[0] != ResponseModeTrend || result.AIAttempts != 2 {
+		t.Fatalf("result = %#v", result)
+	}
+	if len(provider.corrections) < 2 || provider.corrections[1] == nil || provider.corrections[1].Code != ErrorMissingField || provider.corrections[1].Field != "trend_intent" {
+		t.Fatalf("corrections = %#v", provider.corrections)
+	}
+	validationFound := false
+	for _, event := range steps {
+		if event.Type == StreamEventValidation && event.Error != nil && event.Error.Code == ErrorMissingField && event.Error.Field == "trend_intent" {
+			validationFound = true
+			break
+		}
+	}
+	if !validationFound {
+		t.Fatalf("validation event missing from %#v", steps)
+	}
+}
+
+func TestOrchestratorFailsAfterIncompleteTrendAgentResponseRetriesExhaust(t *testing.T) {
+	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+		{Intent: []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["trend"]}`)},
+		{Intent: []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["trend"]}`)},
+		{Intent: []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["trend"]}`)},
+	}}
+	registry, err := NewToolRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := (Orchestrator{
+		ToolAnalyzer: provider,
+		Registry:     registry,
+		ServiceTags:  []ServiceTag{ServiceTagTrend},
+	}).RunWithInput(context.Background(), "哪些数据库正在被使用？")
+	contractErr, ok := err.(*ContractError)
+	if !ok || contractErr.Code != ErrorMissingField || contractErr.Field != "trend_intent" {
+		t.Fatalf("err = %#v", err)
+	}
+	if result.AIAttempts != MaxAIAttempts || result.AgentResponse.TrendIntent != nil {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
 func TestOrchestratorStopsAfterThreeInvalidAttempts(t *testing.T) {
 	callCount := 0
 	registry, _ := NewToolRegistry([]ToolDefinition{{Name: ToolRankValues, Handler: func(context.Context, json.RawMessage) (json.RawMessage, error) {
@@ -271,16 +347,18 @@ func TestOrchestratorEmitsModelOperationBeforeSlowAnalyzer(t *testing.T) {
 }
 
 type scriptedToolProvider struct {
-	turns   []IntentToolTurn
-	history [][]ToolConversation
+	turns       []IntentToolTurn
+	history     [][]ToolConversation
+	corrections []*ContractError
 }
 
 func (provider *scriptedToolProvider) AnalyzeIntent(context.Context, string, *ContractError) ([]byte, error) {
 	return nil, errors.New("scripted provider uses tool turns")
 }
 
-func (provider *scriptedToolProvider) AnalyzeIntentTurn(_ context.Context, _ string, _ *ContractError, history []ToolConversation, _ bool) (IntentToolTurn, error) {
+func (provider *scriptedToolProvider) AnalyzeIntentTurn(_ context.Context, _ string, correction *ContractError, history []ToolConversation, _ bool) (IntentToolTurn, error) {
 	provider.history = append(provider.history, history)
+	provider.corrections = append(provider.corrections, correction)
 	if len(provider.turns) == 0 {
 		return IntentToolTurn{}, errors.New("scripted provider exhausted")
 	}

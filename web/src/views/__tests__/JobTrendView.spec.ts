@@ -19,10 +19,6 @@ describe('JobTrendView', () => {
     expect(source).toContain('job-trend-view__ai-curve-list')
     expect(source).toContain('job-trend-view__ai-curve-color')
     expect(source).toContain('job-trend-view__ai-curve-line')
-    expect(source).toContain('aiMatchSymbol')
-    expect(source).toContain("return '≈'")
-    expect(source).toContain('data-tooltip')
-    expect(source).not.toContain(':title="aiMatchDescription')
     expect(source).toContain('updateAIDraftDimension')
     expect(source).toContain('替换现有曲线')
     expect(source).toContain('添加到当前图表')
@@ -33,7 +29,50 @@ describe('JobTrendView', () => {
     expect(exampleHandler).not.toContain('aiTrend.submit')
   })
 
-  it('keeps long tool parameters inside the AI chat panel with vertical scrolling', () => {
+  it('uses delete and direct-apply controls instead of AI match-status tags', () => {
+    const draftSection = source.slice(
+      source.indexOf('aria-label="AI 曲线草稿"'),
+      source.indexOf('class="job-trend-view__ai-no-result"'),
+    )
+
+    expect(source).not.toContain('function aiMatchSymbol')
+    expect(source).not.toContain('function aiMatchDescription')
+    expect(source).not.toContain('matchTooltip')
+    expect(draftSection).not.toContain('job-trend-view__ai-match')
+    expect(draftSection).toContain('class="job-trend-view__ai-remove"')
+    expect(draftSection).toContain('aria-label="移除这条草稿曲线"')
+    expect(draftSection).toContain('class="job-trend-view__ai-apply-one"')
+    expect(draftSection).toContain(':disabled="!canApplyAIDraftCurve(curve)"')
+    expect(draftSection).toContain('@click="applyAIDraftCurve(curve)"')
+    expect(source).toContain('function applyAIDraftCurve')
+    expect(source).toContain('dashboard.findCurve(curve.condition)')
+    expect(source).toContain('void dashboard.applyCurve(row.id)')
+    expect(source).toContain('focusCurveCard(row)')
+  })
+
+  it('uses a delayed, rail-entry application affordance for each draft curve', () => {
+    const draftSection = source.slice(
+      source.indexOf('aria-label="AI 曲线草稿"'),
+      source.indexOf('class="job-trend-view__ai-no-result"'),
+    )
+    const applicationButtonRule = source.match(
+      /\.job-trend-view__ai-apply-one \{(?<declarations>[\s\S]*?)\n\}/u,
+    )?.groups?.declarations
+
+    expect(draftSection).toContain('class="job-trend-view__ai-apply-anchor"')
+    expect(draftSection).toContain('@mouseenter="scheduleAIDraftActionTooltip($event, curve)"')
+    expect(draftSection).toContain('class="job-trend-view__ai-apply-icon"')
+    expect(draftSection).not.toContain('\n                    →\n')
+    expect(source).toContain("return canApplyAIDraftCurve(curve) ? '应用该条' : '配置缺失'")
+    expect(source).toContain('window.setTimeout(')
+    expect(source).toContain('}, 500)')
+    expect(source).toContain('job-trend-view__ai-draft-action-tooltip')
+    expect(applicationButtonRule).toContain('border-radius: 8px;')
+    expect(applicationButtonRule).toContain('height: 28px;')
+    expect(applicationButtonRule).toContain('width: 28px;')
+  })
+
+  it('uses one vertical scroll surface for expanded tool activity and the AI reply', () => {
     const chatScrollRule = source.match(
       /\.job-trend-view__ai-chat-scroll \{(?<declarations>[\s\S]*?)\n\}/u,
     )?.groups?.declarations
@@ -46,14 +85,20 @@ describe('JobTrendView', () => {
     const nestedActivityListRule = source.match(
       /\.job-trend-view__ai-chat-details \.job-trend-view__ai-activity-list \{(?<declarations>[\s\S]*?)\n\}/u,
     )?.groups?.declarations
+    const chatDetailsRule = source.match(
+      /\.job-trend-view__ai-chat-details \{(?<declarations>[\s\S]*?)\n\}/u,
+    )?.groups?.declarations
 
     expect(chatScrollRule).toContain('min-width: 0;')
-    expect(chatScrollRule).toContain('overflow-x: hidden;')
+    expect(chatScrollRule).toContain('overflow-x: clip;')
+    expect(chatScrollRule).toContain('overflow-y: auto;')
     expect(activityListRule).toContain('box-sizing: border-box;')
     expect(activityListRule).toContain('max-width: 100%;')
-    expect(activityListRule).toContain('max-height: 260px;')
-    expect(activityListRule).toContain('overflow-x: hidden;')
-    expect(activityListRule).toContain('overflow-y: auto;')
+    expect(activityListRule).toContain('overflow-x: clip;')
+    expect(activityListRule).not.toContain('max-height:')
+    expect(activityListRule).not.toContain('overflow-y:')
+    expect(chatDetailsRule).toContain('overflow-x: clip;')
+    expect(chatDetailsRule).not.toContain('overflow-y:')
     expect(parameterRule).toContain('flex: 1 1 100%;')
     expect(parameterRule).toContain('max-width: 100%;')
     expect(parameterRule).toContain('overflow-wrap: anywhere;')
@@ -207,11 +252,24 @@ describe('JobTrendView', () => {
     expect(source).toContain('应用全部')
     expect(source).toContain('job-trend-view__curve-row--incomplete')
     expect(source).toContain('job-trend-view__curve-row--focused')
-    expect(source).toContain('scrollIntoView')
+    expect(source).not.toContain('scrollIntoView')
     expect(source).toContain('job-trend-view__curve-pending')
     expect(source).toContain(
       'background: color-mix(in srgb, var(--curve-color), var(--trend-curve-surface) 90%)',
     )
+  })
+
+  it('keeps draft-card focus inside the configuration rail scroll surface', () => {
+    const focusCurveCard = source.slice(
+      source.indexOf('function focusCurveCard'),
+      source.indexOf('function openConfiguration():'),
+    )
+
+    expect(source).toContain("from '@/lib/configuration-rail-focus'")
+    expect(source).toContain('ref="curveList"')
+    expect(focusCurveCard).toContain('scrollConfigurationRailCardIntoView(curveList.value, target)')
+    expect(focusCurveCard).not.toContain('scrollIntoView')
+    expect(focusCurveCard).toContain('target.focus({ preventScroll: true })')
   })
 
   it('keeps the rail footer outside the scrollable curve list', () => {
