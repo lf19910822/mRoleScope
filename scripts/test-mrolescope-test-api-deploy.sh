@@ -130,6 +130,20 @@ expect_rejected omitted-api
 expect_rejected mutable-api "docker.io/${namespace}/mrolescope-api:latest"
 expect_rejected foreign-api 'docker.io/foreign/mrolescope-api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 
+: >"$MROLESCOPE_TEST_DOCKER_LOG"
+cp "$temporary_dir/releases/current.env" "$temporary_dir/releases/current.before-lock.env"
+exec 9>"$temporary_dir/releases/operation.lock"
+flock -n 9
+if run_helper "$replacement_api_image" >"$temporary_dir/locked.log" 2>&1; then
+  die 'test API release helper ignored the shared operation lock'
+fi
+flock -u 9
+exec 9>&-
+cmp -s "$temporary_dir/releases/current.before-lock.env" "$temporary_dir/releases/current.env" \
+  || die 'locked test API release changed its immutable release pointer'
+[[ ! -s "$MROLESCOPE_TEST_DOCKER_LOG" ]] \
+  || die 'locked test API release contacted Docker after lock rejection'
+
 export MROLESCOPE_TEST_UNHEALTHY_IMAGE="$replacement_api_image"
 : >"$MROLESCOPE_TEST_DOCKER_LOG"
 if run_helper "$replacement_api_image" >"$temporary_dir/rollback.log" 2>&1; then
