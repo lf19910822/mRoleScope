@@ -212,12 +212,14 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 	var correction *ContractError
 	correctionAttempts := 0
 	toolCallsUsed := 0
-	toolBudgetExhausted := false
 	modelToolLimit := MaxToolCalls - 1 // reserve the final registry call for draft validation
-	// A model may need several turns to discover a category, read values,
-	// summarize candidates, and finally emit Intent. The tool budget remains
-	// the hard bound; this turn bound prevents a provider loop from running
-	// forever when it never emits a final Intent.
+	phase := AgentTurnPhasePlanning
+	if len(orchestrator.ServiceTags) > 0 && !serviceTagsContain(orchestrator.ServiceTags, ServiceTagTrend) {
+		phase = AgentTurnPhaseFinalDelivery
+	}
+	// The turn bound is independent from the tool limit so a malformed provider
+	// cannot loop forever while never producing executable planning work or a
+	// final Agent response.
 	for modelTurns := 0; modelTurns < MaxToolCalls+MaxAIAttempts+5; modelTurns++ {
 		if ctx.Err() != nil {
 			result.Partial = true
@@ -231,10 +233,74 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 		if err := orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamRunning, Tool: modelOperation}); err != nil {
 			return result, err
 		}
-		turn, err := orchestrator.ToolAnalyzer.AnalyzeIntentTurn(ctx, query, correction, history, !toolBudgetExhausted)
+		if phase == AgentTurnPhasePlanning {
+			turn, err := orchestrator.ToolAnalyzer.PlanTrendTools(ctx, query, correction, history)
+			result.InputTokens += turn.InputTokens
+			result.OutputTokens += turn.OutputTokens
+			if err != nil {
+				if isRetryableToolSessionContract(err) {
+					if emitErr := orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamCompleted, Tool: modelOperation}); emitErr != nil {
+						return result, emitErr
+					}
+				}
+				if retry, retryErr := orchestrator.retryToolSessionContract(ctx, &result, &correction, &correctionAttempts, AgentTurnPhasePlanning, err); retry {
+					continue
+				} else if retryErr != nil {
+					return result, retryErr
+				}
+				_ = orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamFailed, Tool: modelOperation, Error: safeErrorFrom(err)})
+				if ctx.Err() != nil {
+					result.Partial = true
+					result.Stopped = true
+					return result, ctx.Err()
+				}
+				return result, err
+			}
+			if err := orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamCompleted, Tool: modelOperation}); err != nil {
+				return result, err
+			}
+			if len(turn.ToolCalls) == 0 {
+				contractErr := planningContractError(ErrorMissingField, "tool_calls", "AI planning must return tool calls")
+				if retry, retryErr := orchestrator.retryToolSessionContract(ctx, &result, &correction, &correctionAttempts, AgentTurnPhasePlanning, contractErr); retry {
+					continue
+				} else {
+					return result, retryErr
+				}
+			}
+			if toolCallsUsed >= modelToolLimit {
+				return result, &ContractError{Code: ErrorLimitExceeded, Field: "tool_calls", Message: "tool call limit exceeded before trend evidence", Phase: AgentTurnPhasePlanning}
+			}
+			exchange, callsUsed, exhausted, toolErr := orchestrator.executePlanningToolCalls(ctx, turn.ToolCalls, toolCallsUsed, modelToolLimit, &result)
+			toolCallsUsed = callsUsed
+			if toolErr != nil {
+				return result, toolErr
+			}
+			history = append(history, exchange)
+			correction = nil
+			if historyHasTrendEvidence(history) {
+				phase = AgentTurnPhaseFinalDelivery
+				continue
+			}
+			if exhausted {
+				return result, &ContractError{Code: ErrorLimitExceeded, Field: "tool_calls", Message: "tool call limit exceeded before trend evidence", Phase: AgentTurnPhasePlanning}
+			}
+			continue
+		}
+
+		turn, err := orchestrator.ToolAnalyzer.FinalizeAgent(ctx, query, correction, history)
 		result.InputTokens += turn.InputTokens
 		result.OutputTokens += turn.OutputTokens
 		if err != nil {
+			if isRetryableToolSessionContract(err) {
+				if emitErr := orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamCompleted, Tool: modelOperation}); emitErr != nil {
+					return result, emitErr
+				}
+			}
+			if retry, retryErr := orchestrator.retryToolSessionContract(ctx, &result, &correction, &correctionAttempts, AgentTurnPhaseFinalDelivery, err); retry {
+				continue
+			} else if retryErr != nil {
+				return result, retryErr
+			}
 			_ = orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamFailed, Tool: modelOperation, Error: safeErrorFrom(err)})
 			if ctx.Err() != nil {
 				result.Partial = true
@@ -246,147 +312,30 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 		if err := orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamCompleted, Tool: modelOperation}); err != nil {
 			return result, err
 		}
-		if len(turn.Intent) > 0 && len(turn.ToolCalls) > 0 {
-			return result, &ContractError{Code: ErrorInvalidCombination, Field: "model_response", Message: "AI 同时返回了工具调用和最终意图"}
-		}
-		if len(turn.Intent) > 0 && orchestrator.TokenCounter(turn.Intent) > orchestrator.MaxOutputTokens {
-			return result, &ContractError{Code: ErrorLimitExceeded, Field: "ai_output_tokens", Message: "AI output token budget exceeded"}
-		}
-		if len(turn.ToolCalls) > 0 {
-			if toolBudgetExhausted {
-				return result, &ContractError{Code: ErrorLimitExceeded, Field: "tool_calls", Message: "tool call limit exceeded before final Intent"}
-			}
-			exchange := ToolConversation{Calls: append([]ToolCall(nil), turn.ToolCalls...)}
-			for callIndex, call := range turn.ToolCalls {
-				contractErr := validateModelToolCallContract(call)
-				eventParams := call.Params
-				if call.Name == ToolCrossStatistics || contractErr != nil {
-					eventParams = nil
-				}
-				toolCallsUsed++
-				if toolCallsUsed > modelToolLimit {
-					toolBudgetExhausted = true
-					result.Partial = true
-					toolResult := ToolCallResult{
-						Name: call.Name, CallNumber: toolCallsUsed, Available: false,
-						SafeError: &SafeError{Code: ErrorLimitExceeded, Field: "tool_calls", Message: "tool call limit exceeded"},
-					}
-					exchange.Results = append(exchange.Results, toolResult)
-					result.ToolResults = append(result.ToolResults, toolResult)
-					exchange.Calls[callIndex].Params = json.RawMessage(`{}`)
-					_ = recordDebug(ctx, DebugTraceEvent{Type: DebugEventToolResult, Tool: string(call.Name), Status: string(StreamFailed), Params: debugJSON(eventParams), Error: toolResult.SafeError})
-					continue
-				}
-				if debugErr := recordDebug(ctx, DebugTraceEvent{Type: DebugEventToolCall, Tool: string(call.Name), Params: debugJSON(eventParams)}); debugErr != nil {
-					return result, debugErr
-				}
-				var toolResult ToolCallResult
-				var callErr error
-				if contractErr == nil {
-					if err := orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamRunning, Tool: string(call.Name), Params: eventParams}); err != nil {
-						return result, err
-					}
-				}
-				if contractErr != nil {
-					toolResult = ToolCallResult{Name: call.Name, CallNumber: toolCallsUsed, Available: false, SafeError: safeErrorFrom(contractErr)}
-					callErr = contractErr
-					_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Tool: string(call.Name), Error: toolResult.SafeError})
-				} else {
-					toolResult, callErr = orchestrator.Registry.Call(ctx, call)
-				}
-				if callErr != nil {
-					if call.Name == ToolCrossStatistics || contractErr != nil {
-						exchange.Calls[callIndex].Params = json.RawMessage(`{}`)
-					}
-					if !isModelToolContractError(callErr) {
-						result.Partial = true
-					}
-					toolResult.SafeError = safeErrorFrom(callErr)
-					toolResult.Available = false
-					if isModelToolContractError(callErr) {
-						_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Tool: string(call.Name), Error: toolResult.SafeError})
-					}
-					if contractErr == nil {
-						_ = orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamFailed, Tool: string(call.Name), Params: eventParams, Error: toolResult.SafeError})
-					}
-				} else {
-					if orchestrator.TokenCounter(toolResult.Payload) > orchestrator.MaxOutputTokens {
-						toolResult.SafeError = &SafeError{Code: ErrorLimitExceeded, Field: "tool_output_tokens", Message: "tool output exceeded budget"}
-						toolResult.Available = false
-						result.Partial = true
-					}
-					if toolResult.Name == ToolBatchTrendSummary {
-						if toolResult.SafeError == nil {
-							toolResult.SafeError = batchTrendPayloadFailure(toolResult.Payload)
-						}
-						if toolResult.SafeError == nil {
-							toolResult.SafeError = batchTrendPayloadPartialFailure(toolResult.Payload)
-						}
-						if toolResult.SafeError != nil {
-							result.Partial = true
-						} else if batchTrendPayloadHasItemErrors(toolResult.Payload) {
-							result.Partial = true
-						}
-					}
-					if toolResult.Name == ToolRankTrendValues {
-						if toolResult.SafeError == nil {
-							toolResult.SafeError = rankedTrendPayloadFailure(toolResult.Payload)
-						}
-						if toolResult.SafeError != nil {
-							result.Partial = true
-						}
-					}
-					status := StreamCompleted
-					if toolResult.SafeError != nil {
-						status = StreamFailed
-					}
-					_ = orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: status, Tool: string(call.Name), Params: eventParams, Error: toolResult.SafeError})
-				}
-				exchange.Results = append(exchange.Results, toolResult)
-				result.ToolResults = append(result.ToolResults, toolResult)
-				debugResult := DebugTraceEvent{Type: DebugEventToolResult, Tool: string(call.Name), Params: debugJSON(eventParams), Result: debugJSON(toolResult.Payload), Status: string(StreamCompleted), Error: toolResult.SafeError}
-				if callErr != nil {
-					debugResult.Status = string(StreamFailed)
-				}
-				if debugErr := recordDebug(ctx, debugResult); debugErr != nil {
-					return result, debugErr
-				}
-				if toolCallsUsed >= modelToolLimit {
-					toolBudgetExhausted = true
-				}
-				if ctx.Err() != nil {
-					result.Partial = true
-					result.Stopped = true
-					return result, ctx.Err()
-				}
-			}
-			history = append(history, exchange)
-			correction = nil
-			continue
-		}
 		if len(turn.Intent) == 0 {
-			return result, &ContractError{Code: ErrorMissingField, Field: "intent", Message: "AI returned neither tool calls nor final Intent"}
+			contractErr := finalDeliveryContractError(ErrorMissingField, "model_response", "AI final delivery is empty")
+			if retry, retryErr := orchestrator.retryToolSessionContract(ctx, &result, &correction, &correctionAttempts, AgentTurnPhaseFinalDelivery, contractErr); retry {
+				continue
+			} else {
+				return result, retryErr
+			}
+		}
+		if orchestrator.TokenCounter(turn.Intent) > orchestrator.MaxOutputTokens {
+			return result, &ContractError{Code: ErrorLimitExceeded, Field: "ai_output_tokens", Message: "AI output token budget exceeded", Phase: AgentTurnPhaseFinalDelivery}
 		}
 		agentResponse, decodeErr := DecodeModelAgentResponse(turn.Intent)
 		if decodeErr != nil {
-			contractErr, ok := decodeErr.(*ContractError)
-			if !ok {
-				return result, decodeErr
+			if len(history) == 0 && !serviceTagsContain(orchestrator.ServiceTags, ServiceTagTrend) {
+				if contractErr, ok := decodeErr.(*ContractError); ok && recoverInitialAgentContract(contractErr) {
+					result.AgentResponse = AgentResponse{ContractVersion: AgentContractVersionV1, ResponseModes: []ResponseMode{ResponseModeGuidance}}
+					return result, nil
+				}
 			}
-			if len(history) == 0 && !serviceTagsContain(orchestrator.ServiceTags, ServiceTagTrend) && recoverInitialAgentContract(contractErr) {
-				result.AgentResponse = AgentResponse{ContractVersion: AgentContractVersionV1, ResponseModes: []ResponseMode{ResponseModeGuidance}}
-				result.AIAttempts = modelTurns + 1
-				return result, nil
+			if retry, retryErr := orchestrator.retryToolSessionContract(ctx, &result, &correction, &correctionAttempts, AgentTurnPhaseFinalDelivery, decodeErr); retry {
+				continue
+			} else {
+				return result, retryErr
 			}
-			correctionAttempts++
-			_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Error: safeErrorFrom(contractErr)})
-			if correctionAttempts >= MaxAIAttempts {
-				result.AIAttempts = MaxAIAttempts
-				return result, contractErr
-			}
-			result.AIAttempts = correctionAttempts + 1
-			correction = contractErr
-			continue
 		}
 		if len(orchestrator.ServiceTags) > 0 {
 			expectedModes, modeErr := ResponseModesFromServiceTags(orchestrator.ServiceTags)
@@ -394,16 +343,12 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 				return result, modeErr
 			}
 			if serviceTagsContain(orchestrator.ServiceTags, ServiceTagTrend) && agentResponse.TrendIntent == nil {
-				contractErr := &ContractError{Code: ErrorMissingField, Field: "trend_intent", Message: "trend service tag requires a trend Intent"}
-				correctionAttempts++
-				_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Error: safeErrorFrom(contractErr)})
-				if correctionAttempts >= MaxAIAttempts {
-					result.AIAttempts = MaxAIAttempts
-					return result, contractErr
+				contractErr := finalDeliveryContractError(ErrorMissingField, "trend_intent", "trend service tag requires a trend Intent")
+				if retry, retryErr := orchestrator.retryToolSessionContract(ctx, &result, &correction, &correctionAttempts, AgentTurnPhaseFinalDelivery, contractErr); retry {
+					continue
+				} else {
+					return result, retryErr
 				}
-				result.AIAttempts = correctionAttempts + 1
-				correction = contractErr
-				continue
 			}
 			if !serviceTagsContain(orchestrator.ServiceTags, ServiceTagTrend) {
 				agentResponse.TrendIntent = nil
@@ -414,26 +359,150 @@ func (orchestrator Orchestrator) runToolSession(ctx context.Context, query strin
 			result.AgentResponse = agentResponse
 			return result, nil
 		}
-		if !historyHasTrendEvidence(history) && !toolBudgetExhausted && !historyHasToolFailure(history) {
-			contractErr := &ContractError{Code: ErrorInvalidCombination, Field: "model_response", Message: "AI must call a trend summary tool before final Intent"}
-			correctionAttempts++
-			_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Error: safeErrorFrom(contractErr)})
-			if correctionAttempts >= MaxAIAttempts {
-				result.AIAttempts = MaxAIAttempts
-				return result, contractErr
-			}
-			result.AIAttempts = correctionAttempts + 1
-			correction = contractErr
-			continue
+		if !historyHasTrendEvidence(history) {
+			return result, finalDeliveryContractError(ErrorInvalidCombination, "model_response", "trend final delivery requires trend evidence")
 		}
 		result.AgentResponse = agentResponse
 		result.Intent = *agentResponse.TrendIntent
-		if debugErr := recordDebug(ctx, DebugTraceEvent{Type: DebugEventFinalIntent, Intent: &result.Intent}); debugErr != nil {
+		if debugErr := recordDebug(ctx, DebugTraceEvent{Type: DebugEventFinalIntent, Phase: AgentTurnPhaseFinalDelivery, Intent: &result.Intent}); debugErr != nil {
 			return result, debugErr
 		}
 		return result, nil
 	}
 	return result, &ContractError{Code: ErrorLimitExceeded, Field: "model_turns", Message: "AI model turn limit exceeded"}
+}
+
+func (orchestrator Orchestrator) retryToolSessionContract(ctx context.Context, result *OrchestrationResult, correction **ContractError, attempts *int, phase AgentTurnPhase, err error) (bool, error) {
+	contractErr, ok := err.(*ContractError)
+	if !ok || !isRetryableToolSessionContract(contractErr) {
+		return false, nil
+	}
+	copy := *contractErr
+	copy.Phase = phase
+	contractErr = &copy
+	_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Error: safeErrorFrom(contractErr)})
+	if debugErr := recordDebug(ctx, DebugTraceEvent{Type: DebugEventValidation, Phase: phase, Error: safeErrorFrom(contractErr)}); debugErr != nil {
+		return false, debugErr
+	}
+	(*attempts)++
+	if *attempts >= MaxAIAttempts {
+		result.AIAttempts = MaxAIAttempts
+		return false, contractErr
+	}
+	result.AIAttempts = *attempts + 1
+	*correction = contractErr
+	return true, nil
+}
+
+func isRetryableToolSessionContract(err error) bool {
+	contractErr, ok := err.(*ContractError)
+	return ok && recoverInitialAgentContract(contractErr)
+}
+
+func (orchestrator Orchestrator) executePlanningToolCalls(ctx context.Context, calls []ToolCall, toolCallsUsed, modelToolLimit int, result *OrchestrationResult) (ToolConversation, int, bool, error) {
+	exchange := ToolConversation{Calls: append([]ToolCall(nil), calls...)}
+	exhausted := false
+	for callIndex, call := range calls {
+		contractErr := validateModelToolCallContract(call)
+		eventParams := call.Params
+		if call.Name == ToolCrossStatistics || contractErr != nil {
+			eventParams = nil
+		}
+		toolCallsUsed++
+		if toolCallsUsed > modelToolLimit {
+			exhausted = true
+			result.Partial = true
+			toolResult := ToolCallResult{Name: call.Name, CallNumber: toolCallsUsed, Available: false, SafeError: &SafeError{Code: ErrorLimitExceeded, Field: "tool_calls", Message: "tool call limit exceeded"}}
+			exchange.Results = append(exchange.Results, toolResult)
+			result.ToolResults = append(result.ToolResults, toolResult)
+			exchange.Calls[callIndex].Params = json.RawMessage(`{}`)
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventToolResult, Phase: AgentTurnPhasePlanning, Tool: string(call.Name), Status: string(StreamFailed), Params: debugJSON(eventParams), Error: toolResult.SafeError}); err != nil {
+				return exchange, toolCallsUsed, exhausted, err
+			}
+			continue
+		}
+		if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventToolCall, Phase: AgentTurnPhasePlanning, Tool: string(call.Name), Params: debugJSON(eventParams)}); err != nil {
+			return exchange, toolCallsUsed, exhausted, err
+		}
+		var toolResult ToolCallResult
+		var callErr error
+		if contractErr == nil {
+			if err := orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamRunning, Tool: string(call.Name), Params: eventParams}); err != nil {
+				return exchange, toolCallsUsed, exhausted, err
+			}
+		}
+		if contractErr != nil {
+			toolResult = ToolCallResult{Name: call.Name, CallNumber: toolCallsUsed, Available: false, SafeError: safeErrorFrom(contractErr)}
+			callErr = contractErr
+			_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Tool: string(call.Name), Error: toolResult.SafeError})
+		} else {
+			toolResult, callErr = orchestrator.Registry.Call(ctx, call)
+		}
+		if callErr != nil {
+			if call.Name == ToolCrossStatistics || contractErr != nil {
+				exchange.Calls[callIndex].Params = json.RawMessage(`{}`)
+			}
+			if !isModelToolContractError(callErr) {
+				result.Partial = true
+			}
+			toolResult.SafeError = safeErrorFrom(callErr)
+			toolResult.Available = false
+			if isModelToolContractError(callErr) {
+				_ = orchestrator.emit(StreamEvent{Type: StreamEventValidation, Status: StreamRunning, Tool: string(call.Name), Error: toolResult.SafeError})
+			}
+			if contractErr == nil {
+				_ = orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: StreamFailed, Tool: string(call.Name), Params: eventParams, Error: toolResult.SafeError})
+			}
+		} else {
+			if orchestrator.TokenCounter(toolResult.Payload) > orchestrator.MaxOutputTokens {
+				toolResult.SafeError = &SafeError{Code: ErrorLimitExceeded, Field: "tool_output_tokens", Message: "tool output exceeded budget"}
+				toolResult.Available = false
+				result.Partial = true
+			}
+			if toolResult.Name == ToolBatchTrendSummary {
+				if toolResult.SafeError == nil {
+					toolResult.SafeError = batchTrendPayloadFailure(toolResult.Payload)
+				}
+				if toolResult.SafeError == nil {
+					toolResult.SafeError = batchTrendPayloadPartialFailure(toolResult.Payload)
+				}
+				if toolResult.SafeError != nil || batchTrendPayloadHasItemErrors(toolResult.Payload) {
+					result.Partial = true
+				}
+			}
+			if toolResult.Name == ToolRankTrendValues {
+				if toolResult.SafeError == nil {
+					toolResult.SafeError = rankedTrendPayloadFailure(toolResult.Payload)
+				}
+				if toolResult.SafeError != nil {
+					result.Partial = true
+				}
+			}
+			status := StreamCompleted
+			if toolResult.SafeError != nil {
+				status = StreamFailed
+			}
+			_ = orchestrator.emit(StreamEvent{Type: StreamEventOperation, Status: status, Tool: string(call.Name), Params: eventParams, Error: toolResult.SafeError})
+		}
+		exchange.Results = append(exchange.Results, toolResult)
+		result.ToolResults = append(result.ToolResults, toolResult)
+		debugResult := DebugTraceEvent{Type: DebugEventToolResult, Phase: AgentTurnPhasePlanning, Tool: string(call.Name), Params: debugJSON(eventParams), Result: debugJSON(toolResult.Payload), Status: string(StreamCompleted), Error: toolResult.SafeError}
+		if callErr != nil {
+			debugResult.Status = string(StreamFailed)
+		}
+		if err := recordDebug(ctx, debugResult); err != nil {
+			return exchange, toolCallsUsed, exhausted, err
+		}
+		if toolCallsUsed >= modelToolLimit {
+			exhausted = true
+		}
+		if ctx.Err() != nil {
+			result.Partial = true
+			result.Stopped = true
+			return exchange, toolCallsUsed, exhausted, ctx.Err()
+		}
+	}
+	return exchange, toolCallsUsed, exhausted, nil
 }
 
 func recoverInitialAgentContract(err *ContractError) bool {
@@ -455,24 +524,32 @@ func historyHasTrendEvidence(history []ToolConversation) bool {
 				continue
 			}
 			result := exchange.Results[index]
-			if !result.Available || result.SafeError != nil {
+			if !result.Available {
 				continue
 			}
 			switch call.Name {
-			case ToolRankTrendValues, ToolBatchTrendSummary, ToolReadTrendSummary:
-				return true
+			case ToolBatchTrendSummary:
+				if batchTrendPayloadHasUsableSummary(result.Payload) {
+					return true
+				}
+			case ToolRankTrendValues, ToolReadTrendSummary:
+				if result.SafeError == nil {
+					return true
+				}
 			}
 		}
 	}
 	return false
 }
 
-func historyHasToolFailure(history []ToolConversation) bool {
-	for _, exchange := range history {
-		for _, result := range exchange.Results {
-			if result.SafeError != nil {
-				return true
-			}
+func batchTrendPayloadHasUsableSummary(payload json.RawMessage) bool {
+	var summaries []summaryToolResponse
+	if json.Unmarshal(payload, &summaries) != nil {
+		return false
+	}
+	for _, summary := range summaries {
+		if summary.Error == nil {
+			return true
 		}
 	}
 	return false

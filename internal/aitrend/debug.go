@@ -18,6 +18,7 @@ type DebugTraceSink interface {
 type DebugTraceEvent struct {
 	Sequence        int             `json:"sequence"`
 	Type            string          `json:"type"`
+	Phase           AgentTurnPhase  `json:"phase,omitempty"`
 	Operation       string          `json:"operation,omitempty"`
 	Status          string          `json:"status,omitempty"`
 	Tool            string          `json:"tool,omitempty"`

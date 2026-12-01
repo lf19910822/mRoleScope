@@ -151,6 +151,15 @@ const (
 	ErrorConfigurationFailure SafeErrorCode = "configuration_failure"
 )
 
+// AgentTurnPhase identifies the internal model stage that produced a
+// diagnostic. It is intentionally excluded from SafeError and public events.
+type AgentTurnPhase string
+
+const (
+	AgentTurnPhasePlanning      AgentTurnPhase = "tool_planning"
+	AgentTurnPhaseFinalDelivery AgentTurnPhase = "final_delivery"
+)
+
 type Intent struct {
 	ContractVersion string       `json:"contract_version"`
 	SubQueries      []SubQuery   `json:"sub_queries"`
@@ -530,6 +539,7 @@ type ContractError struct {
 	Code    SafeErrorCode
 	Field   string
 	Message string
+	Phase   AgentTurnPhase
 }
 
 func (err *ContractError) Error() string {

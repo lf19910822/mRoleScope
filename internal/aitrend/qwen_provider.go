@@ -309,121 +309,159 @@ func (provider *QwenIntentProvider) ClassifyServiceModes(ctx context.Context, qu
 	return classification, payload.Usage.PromptTokens, payload.Usage.CompletionTokens, nil
 }
 
-// AnalyzeIntentTurn supports the bounded model-tool loop used by production
-// trend analysis. The provider returns either function calls or the final
-// structured Intent; the orchestrator executes and validates the calls.
-func (provider *QwenIntentProvider) AnalyzeIntentTurn(ctx context.Context, query string, correction *ContractError, history []ToolConversation, allowTools bool) (IntentToolTurn, error) {
+// PlanTrendTools requests only the next bounded tool calls. It deliberately
+// does not combine tools with the final Agent response schema.
+func (provider *QwenIntentProvider) PlanTrendTools(ctx context.Context, query string, correction *ContractError, history []ToolConversation) (ToolPlanningTurn, error) {
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
-		return IntentToolTurn{}, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
+		return ToolPlanningTurn{}, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
-	crossRequired := crossRequiredFromContext(ctx)
-	canFinish := historyHasTrendEvidence(history) && !historyHasModelToolFailure(history)
 	messages := []qwenTrendMessage{
 		{Role: "system", Content: IntentPromptV1()},
-		{Role: "user", Content: toolLoopUserPrompt(query, correction, history, serviceTagsFromContext(ctx), crossRequired)},
+		{Role: "user", Content: toolPlanningUserPrompt(query, correction, history, serviceTagsFromContext(ctx))},
 	}
-	if canFinish {
-		// Qwen-compatible endpoints vary in their support for replaying a
-		// complete assistant/tool history. Once the model has produced the
-		// required trend summary, pass the bounded safe results as one final
-		// user context and let the strict Intent response format close the
-		// conversation without replaying provider-specific tool messages.
-		messages = append(messages, qwenTrendMessage{Role: "user", Content: string(marshalToolEvidence(history))})
-	} else {
-		for _, exchange := range history {
-			assistant := qwenTrendMessage{Role: "assistant"}
-			for _, call := range exchange.Calls {
-				assistant.ToolCalls = append(assistant.ToolCalls, qwenToolCall{
-					ID: call.ID, Type: "function",
-					Function: qwenToolCallPayload{Name: string(call.Name), Arguments: string(call.Params)},
-				})
-			}
-			messages = append(messages, assistant)
-			for index, call := range exchange.Calls {
-				if index >= len(exchange.Results) {
-					continue
-				}
-				result := exchange.Results[index]
-				content := marshalToolResultForModel(result)
-				messages = append(messages, qwenTrendMessage{Role: "tool", ToolCallID: call.ID, Content: string(content)})
-			}
-		}
-	}
+	messages = append(messages, qwenToolHistoryMessages(history)...)
 	requestBody := qwenTrendRequest{
 		EnableThinking: false,
 		MaxTokens:      1200,
 		Messages:       messages,
 		Model:          "qwen-plus",
 		ResultFormat:   "message",
+		Tools:          qwenModelTools(),
 		Temperature:    0,
 	}
-	if allowTools && !canFinish {
-		requestBody.Tools = qwenModelTools()
+	payload, err := provider.requestTrendTurn(ctx, "plan_trend_tools", requestBody)
+	if err != nil {
+		return ToolPlanningTurn{}, err
 	}
-	// Tool-history turns use the provider's message result format and the
-	// prompt's JSON instruction. Some Qwen-compatible endpoints reject any
-	// response_format alongside assistant/tool history; DecodeIntent remains
-	// the strict local schema boundary for the final Intent.
-	if canFinish || !allowTools || (correction != nil && len(history) > 0) {
-		requestBody.ResponseFormat = &qwenTrendResponseFormat{
+	message := payload.Choices[0].Message
+	content := strings.TrimSpace(message.Content)
+	if len(message.ToolCalls) == 0 {
+		return ToolPlanningTurn{InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, planningContractError(ErrorMissingField, "model_response", "AI planning must return tool calls")
+	}
+	if len(content) > MaxToolOutputBytes {
+		return ToolPlanningTurn{InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, planningContractError(ErrorLimitExceeded, "model_response", "AI planning content exceeds limit")
+	}
+	if content != "" && looksLikeAgentResponse(unwrapIntentEnvelope([]byte(content))) {
+		return ToolPlanningTurn{InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, planningContractError(ErrorInvalidCombination, "model_response", "AI planning mixed tool calls with final Agent output")
+	}
+	return ToolPlanningTurn{ToolCalls: qwenToolCalls(message.ToolCalls), InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, nil
+}
+
+// FinalizeAgent requests the strict final Agent response after the
+// orchestrator has collected trend evidence. It never offers tools.
+func (provider *QwenIntentProvider) FinalizeAgent(ctx context.Context, query string, correction *ContractError, history []ToolConversation) (FinalAgentTurn, error) {
+	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
+		return FinalAgentTurn{}, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
+	}
+	messages := []qwenTrendMessage{
+		{Role: "system", Content: IntentPromptV1()},
+		{Role: "user", Content: finalDeliveryUserPrompt(query, correction, serviceTagsFromContext(ctx))},
+		{Role: "user", Content: string(marshalToolEvidence(history))},
+	}
+	payload, err := provider.requestTrendTurn(ctx, "finalize_agent", qwenTrendRequest{
+		EnableThinking: false,
+		MaxTokens:      1200,
+		Messages:       messages,
+		Model:          "qwen-plus",
+		ResponseFormat: &qwenTrendResponseFormat{
 			Type:       "json_schema",
 			JSONSchema: &qwenTrendJSONSchema{Name: AgentContractVersionV1, Strict: true, Schema: json.RawMessage(agentSchemaForServiceTags(serviceTagsFromContext(ctx)))},
-		}
-		requestBody.ResultFormat = ""
+		},
+		Temperature: 0,
+	})
+	if err != nil {
+		return FinalAgentTurn{}, err
 	}
+	message := payload.Choices[0].Message
+	if len(message.ToolCalls) > 0 {
+		return FinalAgentTurn{InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, finalDeliveryContractError(ErrorInvalidCombination, "model_response", "AI final delivery must not request tools")
+	}
+	content := strings.TrimSpace(message.Content)
+	if content == "" {
+		return FinalAgentTurn{InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, finalDeliveryContractError(ErrorMissingField, "model_response", "AI final delivery is empty")
+	}
+	if len(content) > MaxToolOutputBytes {
+		return FinalAgentTurn{InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, finalDeliveryContractError(ErrorLimitExceeded, "model_response", "AI final delivery exceeds limit")
+	}
+	intent := unwrapIntentEnvelope([]byte(content))
+	if !serviceTagsContain(serviceTagsFromContext(ctx), ServiceTagTrend) && !looksLikeAgentResponse(intent) {
+		intent = []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["guidance"]}`)
+	}
+	return FinalAgentTurn{Intent: intent, InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, nil
+}
+
+func (provider *QwenIntentProvider) requestTrendTurn(ctx context.Context, operation string, requestBody qwenTrendRequest) (qwenTrendResponse, error) {
 	body, err := json.Marshal(requestBody)
 	if err != nil {
-		return IntentToolTurn{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 请求未能生成"}
+		return qwenTrendResponse{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 请求未能生成"}
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return IntentToolTurn{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 请求未能生成"}
+		return qwenTrendResponse{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 请求未能生成"}
 	}
 	request.Header.Set("Authorization", "Bearer "+provider.apiKey)
 	request.Header.Set("Content-Type", "application/json")
-	response, err := provider.do(ctx, "analyze_intent_turn", request)
+	response, err := provider.do(ctx, operation, request)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return IntentToolTurn{}, err
+			return qwenTrendResponse{}, err
 		}
-		return IntentToolTurn{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 服务暂时不可用"}
+		return qwenTrendResponse{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 服务暂时不可用"}
 	}
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return IntentToolTurn{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 服务暂时不可用"}
+		return qwenTrendResponse{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 服务暂时不可用"}
 	}
 	var payload qwenTrendResponse
 	decoder := json.NewDecoder(io.LimitReader(response.Body, 1<<20))
 	if err := decoder.Decode(&payload); err != nil || len(payload.Choices) != 1 {
-		return IntentToolTurn{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 返回内容无效"}
+		return qwenTrendResponse{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 返回内容无效"}
 	}
 	if payload.Usage.PromptTokens < 0 || payload.Usage.CompletionTokens < 0 || payload.Usage.TotalTokens < 0 {
-		return IntentToolTurn{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 返回用量无效"}
+		return qwenTrendResponse{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 返回用量无效"}
 	}
-	message := payload.Choices[0].Message
-	if len(message.ToolCalls) > 0 {
-		// Some compatible endpoints let the model attach a short natural-language
-		// note to a tool turn. The note is not a final Agent response; preserve
-		// the executable calls and let the final structured turn carry guidance.
-		calls := make([]ToolCall, 0, len(message.ToolCalls))
-		for index, toolCall := range message.ToolCalls {
-			callID := strings.TrimSpace(toolCall.ID)
-			if callID == "" {
-				callID = fmt.Sprintf("tool-call-%d", index+1)
-			}
-			calls = append(calls, ToolCall{ID: callID, Name: ToolName(strings.TrimSpace(toolCall.Function.Name)), Params: json.RawMessage(toolCall.Function.Arguments)})
+	return payload, nil
+}
+
+func qwenToolCalls(toolCalls []qwenToolCall) []ToolCall {
+	calls := make([]ToolCall, 0, len(toolCalls))
+	for index, toolCall := range toolCalls {
+		callID := strings.TrimSpace(toolCall.ID)
+		if callID == "" {
+			callID = fmt.Sprintf("tool-call-%d", index+1)
 		}
-		return IntentToolTurn{ToolCalls: calls, InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, nil
+		calls = append(calls, ToolCall{ID: callID, Name: ToolName(strings.TrimSpace(toolCall.Function.Name)), Params: json.RawMessage(toolCall.Function.Arguments)})
 	}
-	content := strings.TrimSpace(message.Content)
-	if content == "" || len(content) > MaxToolOutputBytes {
-		return IntentToolTurn{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 返回内容无效"}
+	return calls
+}
+
+func qwenToolHistoryMessages(history []ToolConversation) []qwenTrendMessage {
+	messages := make([]qwenTrendMessage, 0, len(history)*2)
+	for _, exchange := range history {
+		assistant := qwenTrendMessage{Role: "assistant"}
+		for _, call := range exchange.Calls {
+			assistant.ToolCalls = append(assistant.ToolCalls, qwenToolCall{
+				ID: call.ID, Type: "function",
+				Function: qwenToolCallPayload{Name: string(call.Name), Arguments: string(call.Params)},
+			})
+		}
+		messages = append(messages, assistant)
+		for index, call := range exchange.Calls {
+			if index >= len(exchange.Results) {
+				continue
+			}
+			messages = append(messages, qwenTrendMessage{Role: "tool", ToolCallID: call.ID, Content: string(marshalToolResultForModel(exchange.Results[index]))})
+		}
 	}
-	content = string(unwrapIntentEnvelope([]byte(content)))
-	if len(history) == 0 && !looksLikeAgentResponse([]byte(content)) && !serviceTagsContain(serviceTagsFromContext(ctx), ServiceTagTrend) {
-		content = `{"contract_version":"ai-trend-agent-v1","response_modes":["guidance"]}`
-	}
-	return IntentToolTurn{Intent: []byte(content), InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, nil
+	return messages
+}
+
+func planningContractError(code SafeErrorCode, field, message string) *ContractError {
+	return &ContractError{Code: code, Field: field, Message: message, Phase: AgentTurnPhasePlanning}
+}
+
+func finalDeliveryContractError(code SafeErrorCode, field, message string) *ContractError {
+	return &ContractError{Code: code, Field: field, Message: message, Phase: AgentTurnPhaseFinalDelivery}
 }
 
 func looksLikeAgentResponse(content []byte) bool {
@@ -457,7 +495,7 @@ func qwenModelTools() []qwenTool {
 	return tools
 }
 
-func toolLoopUserPrompt(query string, correction *ContractError, history []ToolConversation, serviceTags []ServiceTag, _ bool) string {
+func toolPlanningUserPrompt(query string, correction *ContractError, history []ToolConversation, serviceTags []ServiceTag) string {
 	value := strings.TrimSpace(query)
 	if len(serviceTags) > 0 {
 		encoded, _ := json.Marshal(serviceTags)
@@ -466,25 +504,29 @@ func toolLoopUserPrompt(query string, correction *ContractError, history []ToolC
 	if correction != nil {
 		if correction.Field == "cross_statistics" {
 			return value + "\n\n交叉统计由应用根据已确认范围执行；不要调用或构造 query_current_job_statistics 参数。请继续完成允许的目录或趋势摘要工具调用。"
-		} else if len(history) == 0 && serviceTagsContain(serviceTags, ServiceTagTrend) {
-			value += "\n\n修正上一版输出：字段 " + correction.Field + " 无效（" + correction.Message + "）。当前尚无趋势摘要证据，请先调用必要的目录或趋势摘要工具；在获得趋势摘要前不要返回最终 Intent。"
 		} else {
-			value += "\n\n修正上一版输出：字段 " + correction.Field + " 无效（" + correction.Message + "）。请只返回修正后的 JSON。"
+			value += "\n\n修正上一轮规划：字段 " + correction.Field + " 无效（" + correction.Message + "）。请先调用必要的正式值或趋势摘要工具；不要返回最终 Intent。"
 		}
-	}
-	if correction != nil && len(history) == 0 {
-		return value + "\n\n上一版意图校验失败，当前还没有任何工具结果。请先调用必要的正式值或趋势摘要工具核对用户点名内容，完成 batch_trend_summary 后再返回最终 Intent；不要在没有工具结果时直接返回 Intent。"
 	}
 	if len(history) > 0 {
 		if historyHasModelToolFailure(history) {
-			return value + "\n\n上一轮工具调用失败。请先根据工具返回的 error.code 和 error.field 修正参数，再重新调用合适的目录或正式值工具；不要直接返回最终 Intent，也不要把无效值改写成通配符。"
+			return value + "\n\n上一轮工具调用失败。请先根据工具返回的 error.code 和 error.field 修正参数，再重新调用合适的目录或正式值工具；不要返回最终 Intent，也不要把无效值改写成通配符。"
 		}
-		if historyContainsTool(history, ToolBatchTrendSummary) || historyContainsTool(history, ToolReadTrendSummary) {
-			return value + "\n\n已收到趋势摘要结果。现在只返回符合 Schema 的最终 Intent 对象，不要再调用工具。"
-		}
-		return value + "\n\n请根据用户问题和已有工具结果判断候选范围；技术类别目录不等于类别内候选，尚未确定时继续查询类别值或正式值。候选确定后，调用 batch_trend_summary 获取所需的每日活跃岗位数量摘要；工具调用阶段不要输出最终 Intent。"
+		return value + "\n\n请根据用户问题和已有工具结果判断候选范围；技术类别目录不等于类别内候选，尚未确定时继续查询类别值或正式值。候选确定后，调用 batch_trend_summary 或 rank_trend_values 获取趋势证据。此回合只能调用工具，不能输出最终 Intent。"
 	}
-	return value
+	return value + "\n\n请先调用必要的正式值或趋势摘要工具核对用户点名内容。此回合只能调用工具，不能输出最终 Intent。"
+}
+
+func finalDeliveryUserPrompt(query string, correction *ContractError, serviceTags []ServiceTag) string {
+	value := strings.TrimSpace(query)
+	if len(serviceTags) > 0 {
+		encoded, _ := json.Marshal(serviceTags)
+		value += "\n\n服务端已确定本次 service_tags 为 " + string(encoded) + "。不要重新判断或修改服务类别。"
+	}
+	if correction != nil {
+		value += "\n\n修正上一版最终交付：字段 " + correction.Field + " 无效（" + correction.Message + "）。"
+	}
+	return value + "\n\n趋势证据已由服务端提供。现在只返回符合 Schema 的完整最终 Agent JSON，不要调用工具。"
 }
 
 func historyContainsTool(history []ToolConversation, name ToolName) bool {

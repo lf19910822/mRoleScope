@@ -41,7 +41,7 @@ func (runnerSummaryReader) ReadTrendSummary(_ context.Context, query jdserving.T
 }
 
 func TestTrendRunnerGuidanceOnlyDoesNotBuildDraft(t *testing.T) {
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{{Intent: []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["guidance"]}`)}}}
+	provider := &runnerClassifierProvider{tags: []ServiceTag{ServiceTagGuidance}}
 	runner, err := NewTrendRunner(provider, runnerOptionsReader{}, runnerSummaryReader{}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -72,11 +72,8 @@ func TestTrendRunnerGuidanceOnlyDoesNotBuildDraft(t *testing.T) {
 	}
 }
 
-func TestTrendRunnerGuidanceIgnoresAccidentalTrendToolResult(t *testing.T) {
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
-		{ToolCalls: []ToolCall{{ID: "values", Name: ToolListAvailableValues, Params: []byte(`{"dimension":"technology"}`)}}, InputTokens: 1, OutputTokens: 1},
-		{Intent: []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["guidance"]}`), InputTokens: 1, OutputTokens: 1},
-	}}
+func TestTrendRunnerGuidanceClassificationSkipsAccidentalTrendToolResult(t *testing.T) {
+	provider := &runnerClassifierProvider{tags: []ServiceTag{ServiceTagGuidance}}
 	runner, err := NewTrendRunner(provider, runnerOptionsReader{}, runnerSummaryReader{}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +97,7 @@ func TestTrendRunnerGuidanceIgnoresAccidentalTrendToolResult(t *testing.T) {
 			foundSuccess = true
 		}
 	}
-	if !foundTool || foundDraft || !foundSuccess {
+	if foundTool || foundDraft || !foundSuccess {
 		t.Fatalf("guidance accidental-tool events = %#v", events)
 	}
 }
@@ -170,7 +167,7 @@ func TestTrendRunnerCompletesCategorySummaryBatchesBeforeRanking(t *testing.T) {
 	// Simulate the production failure: the model returned all formal values but
 	// incorrectly treated the plural question as top-one.
 	intent := toolIntentJSON("databases", DimensionTechnology, allValues, 1)
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 		{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: firstBatch}}},
 		{Intent: intent},
 	}}
@@ -210,7 +207,7 @@ func TestTrendRunnerUsesModelCategoryDiscoveryAndRankingLimit(t *testing.T) {
 		{Category: jdserving.FilterOption{Value: "game-engines", Label: "游戏引擎"}, Value: "unreal-engine", Label: "Unreal Engine"},
 	}}
 	finalIntent := []byte(`{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"languages","dimension":"technology","expressions":["cpp","python","go"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":1}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}`)
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 		{ToolCalls: []ToolCall{{ID: "categories", Name: ToolListTechnologyCategories, Params: []byte(`{}`)}}, InputTokens: 2, OutputTokens: 2},
 		{ToolCalls: []ToolCall{{ID: "language-values", Name: ToolListCategoryValues, Params: []byte(`{"category":"编程语言"}`)}}, InputTokens: 2, OutputTokens: 2},
 		{ToolCalls: []ToolCall{{ID: "language-summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"cpp","range":"month"},{"dimension":"technology","value":"python","range":"month"},{"dimension":"technology","value":"go","range":"month"}]`)}}, InputTokens: 2, OutputTokens: 2},
@@ -324,7 +321,7 @@ func TestTrendRunnerIgnoresGlobalTopResultsForCategoryRanking(t *testing.T) {
 		options.TechnologyKeywords = append(options.TechnologyKeywords, jdserving.TechnologyKeywordFilterOption{Category: jdserving.FilterOption{Value: "synthetic", Label: "合成类别"}, Value: value, Label: value})
 	}
 	options.TechnologyKeywords = append(options.TechnologyKeywords, jdserving.TechnologyKeywordFilterOption{Category: jdserving.FilterOption{Value: "other-category", Label: "其他类别"}, Value: "tech-999", Label: "tech-999"})
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 		{ToolCalls: []ToolCall{{ID: "global", Name: ToolRankTrendValues, Params: json.RawMessage(`{"dimension":"technology","range":"all","metric":"avg_daily_active_jobs","limit":1,"sub_query_id":"category"}`)}}},
 		{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[{"dimension":"technology","value":"tech-000","range":"all"}]`)}}},
 		{Intent: json.RawMessage(`{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"category","dimension":"technology","expressions":["synthetic"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":1}}],"time_range":{"kind":"all"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}`)},
@@ -353,7 +350,7 @@ func TestTrendRunnerRestoresWholeCategoryWhenModelSelectsOneMember(t *testing.T)
 		value := fmt.Sprintf("tech-%03d", index)
 		options.TechnologyKeywords[index] = jdserving.TechnologyKeywordFilterOption{Category: jdserving.FilterOption{Value: "synthetic", Label: "合成类别"}, Value: value, Label: value}
 	}
-	provider := &scriptedToolProvider{turns: []IntentToolTurn{
+	provider := &scriptedToolProvider{turns: []scriptedToolTurn{
 		{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[{"dimension":"technology","value":"tech-000","range":"all"}]`)}}},
 		{Intent: json.RawMessage(`{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"category","dimension":"technology","expressions":["tech-000"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":1}}],"time_range":{"kind":"all"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}`)},
 	}}
@@ -388,7 +385,7 @@ type runnerClassifierProvider struct {
 	classificationErr error
 	classifyCalls     int
 	analyzeCalls      int
-	turns             []IntentToolTurn
+	turns             []scriptedToolTurn
 	turnCalls         int
 }
 
@@ -405,14 +402,36 @@ func (provider *runnerClassifierProvider) ClassifyServiceModes(context.Context, 
 	return ServiceModeClassification{ContractVersion: ServiceModeContractVersionV1, ServiceTags: append([]ServiceTag(nil), provider.tags...)}, 7, 3, nil
 }
 
-func (provider *runnerClassifierProvider) AnalyzeIntentTurn(_ context.Context, _ string, _ *ContractError, _ []ToolConversation, _ bool) (IntentToolTurn, error) {
+func (provider *runnerClassifierProvider) nextTurn() (scriptedToolTurn, error) {
 	provider.turnCalls++
 	if len(provider.turns) == 0 {
-		return IntentToolTurn{}, fmt.Errorf("classifier provider exhausted")
+		return scriptedToolTurn{}, fmt.Errorf("classifier provider exhausted")
 	}
 	turn := provider.turns[0]
 	provider.turns = provider.turns[1:]
 	return turn, nil
+}
+
+func (provider *runnerClassifierProvider) PlanTrendTools(context.Context, string, *ContractError, []ToolConversation) (ToolPlanningTurn, error) {
+	turn, err := provider.nextTurn()
+	if err != nil {
+		return ToolPlanningTurn{}, err
+	}
+	if len(turn.Intent) > 0 || len(turn.ToolCalls) == 0 {
+		return ToolPlanningTurn{InputTokens: turn.InputTokens, OutputTokens: turn.OutputTokens}, planningContractError(ErrorInvalidCombination, "model_response", "classifier fixture planning response is invalid")
+	}
+	return ToolPlanningTurn{ToolCalls: turn.ToolCalls, InputTokens: turn.InputTokens, OutputTokens: turn.OutputTokens}, nil
+}
+
+func (provider *runnerClassifierProvider) FinalizeAgent(context.Context, string, *ContractError, []ToolConversation) (FinalAgentTurn, error) {
+	turn, err := provider.nextTurn()
+	if err != nil {
+		return FinalAgentTurn{}, err
+	}
+	if len(turn.ToolCalls) > 0 || len(turn.Intent) == 0 {
+		return FinalAgentTurn{InputTokens: turn.InputTokens, OutputTokens: turn.OutputTokens}, finalDeliveryContractError(ErrorInvalidCombination, "model_response", "classifier fixture final response is invalid")
+	}
+	return FinalAgentTurn{Intent: turn.Intent, InputTokens: turn.InputTokens, OutputTokens: turn.OutputTokens}, nil
 }
 
 func TestTrendRunnerClassificationFailuresFallbackToGuidanceWithoutTools(t *testing.T) {
@@ -511,7 +530,7 @@ func TestTrendRunnerRunsClassificationOnceBeforeTrendTools(t *testing.T) {
 	}
 	provider := &runnerClassifierProvider{
 		tags: []ServiceTag{ServiceTagTrend},
-		turns: []IntentToolTurn{
+		turns: []scriptedToolTurn{
 			{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"redis","range":"month"}]`)}}, InputTokens: 2, OutputTokens: 1},
 			{Intent: intentJSON, InputTokens: 2, OutputTokens: 1},
 		},

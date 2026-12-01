@@ -38,9 +38,14 @@ func (provider *crossRunnerMustNotPlanProvider) AnalyzeIntent(context.Context, s
 	return nil, errors.New("cross request must not ask the model to plan")
 }
 
-func (provider *crossRunnerMustNotPlanProvider) AnalyzeIntentTurn(context.Context, string, *ContractError, []ToolConversation, bool) (IntentToolTurn, error) {
+func (provider *crossRunnerMustNotPlanProvider) PlanTrendTools(context.Context, string, *ContractError, []ToolConversation) (ToolPlanningTurn, error) {
 	provider.calls++
-	return IntentToolTurn{}, errors.New("cross request must not ask the model to plan")
+	return ToolPlanningTurn{}, errors.New("cross request must not ask the model to plan")
+}
+
+func (provider *crossRunnerMustNotPlanProvider) FinalizeAgent(context.Context, string, *ContractError, []ToolConversation) (FinalAgentTurn, error) {
+	provider.calls++
+	return FinalAgentTurn{}, errors.New("cross request must not ask the model to finalize")
 }
 
 func TestCrossRunnerBuildsApplicationPlanForAdjacentFamilyRanking(t *testing.T) {
