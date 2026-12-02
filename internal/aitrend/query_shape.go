@@ -3,11 +3,189 @@ package aitrend
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
 
 const QueryShapeContractVersionV1 = "ai-trend-query-shape-v1"
+
+// QueryRouteContractVersionV1 describes the compact model decision that only
+// selects ordinary planning or a semantic cross-scope request.
+const QueryRouteContractVersionV1 = "ai-trend-query-route-v1"
+
+// CrossScopeContractVersionV1 describes only user-confirmable cross roles.
+// Execution policy remains application-owned.
+const CrossScopeContractVersionV1 = "ai-trend-cross-scope-v1"
+
+type QueryRoute string
+
+const (
+	QueryRouteOrdinary QueryRoute = "ordinary"
+	QueryRouteCross    QueryRoute = "cross"
+)
+
+type QueryRouteDecision struct {
+	ContractVersion string     `json:"contract_version"`
+	Route           QueryRoute `json:"route"`
+}
+
+// CrossScopeProposal is deliberately limited to semantic wording that can be
+// grounded in the same formal snapshot. It cannot carry any execution policy.
+type CrossScopeProposal struct {
+	ContractVersion string               `json:"contract_version"`
+	SubQueries      []CrossScopeSubQuery `json:"sub_queries"`
+}
+
+type CrossScopeSubQuery struct {
+	Filters []QueryShapeFilter  `json:"filters"`
+	GroupBy *QueryShapeGrouping `json:"group_by"`
+}
+
+func DecodeQueryRouteDecision(data []byte) (QueryRouteDecision, error) {
+	var decision QueryRouteDecision
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decision); err != nil {
+		return QueryRouteDecision{}, contractError(ErrorInvalidJSON, "query_route", "查询路由格式无效")
+	}
+	if decoder.More() {
+		return QueryRouteDecision{}, contractError(ErrorInvalidJSON, "query_route", "查询路由格式无效")
+	}
+	if err := ValidateQueryRouteDecision(decision); err != nil {
+		return QueryRouteDecision{}, err
+	}
+	return decision, nil
+}
+
+func ValidateQueryRouteDecision(decision QueryRouteDecision) error {
+	if decision.ContractVersion != QueryRouteContractVersionV1 {
+		return contractError(ErrorInvalidEnum, "contract_version", "不支持的查询路由版本")
+	}
+	switch decision.Route {
+	case QueryRouteOrdinary, QueryRouteCross:
+		return nil
+	default:
+		return contractError(ErrorInvalidEnum, "route", "不支持的查询路由")
+	}
+}
+
+func DecodeCrossScopeProposal(data []byte, query string) (CrossScopeProposal, error) {
+	var proposal CrossScopeProposal
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&proposal); err != nil {
+		return CrossScopeProposal{}, contractError(ErrorInvalidJSON, "cross_scope", "交叉范围格式无效")
+	}
+	if decoder.More() {
+		return CrossScopeProposal{}, contractError(ErrorInvalidJSON, "cross_scope", "交叉范围格式无效")
+	}
+	if err := ValidateCrossScopeProposal(proposal, query); err != nil {
+		return CrossScopeProposal{}, err
+	}
+	return proposal, nil
+}
+
+func ValidateCrossScopeProposal(proposal CrossScopeProposal, query string) error {
+	if proposal.ContractVersion != CrossScopeContractVersionV1 {
+		return contractError(ErrorInvalidEnum, "contract_version", "不支持的交叉范围版本")
+	}
+	if len(proposal.SubQueries) == 0 || len(proposal.SubQueries) > maxQueryShapeSubQueries {
+		return contractError(ErrorLimitExceeded, "sub_queries", "交叉范围子问题数量超出范围")
+	}
+	normalizedQuery := normalizeExpression(query)
+	if normalizedQuery == "" {
+		return contractError(ErrorMissingField, "query", "用户问题不能为空")
+	}
+	for _, subQuery := range proposal.SubQueries {
+		if err := validateCrossScopeSubQuery(subQuery, normalizedQuery); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateCrossScopeSubQuery(subQuery CrossScopeSubQuery, query string) error {
+	if len(subQuery.Filters) == 0 || len(subQuery.Filters) > maxQueryShapeFilters || subQuery.GroupBy == nil {
+		return contractError(ErrorMissingField, "filters", "交叉范围需要筛选条件和分组")
+	}
+	if !isCrossDimension(subQuery.GroupBy.Dimension) || !queryShapeTermBelongsToQuery(subQuery.GroupBy.UserTerm, query) {
+		return contractError(ErrorInvalidValue, "group_by", "交叉范围分组未在用户问题中确认")
+	}
+	filterDimensions := make(map[Dimension]struct{}, len(subQuery.Filters))
+	seen := make(map[string]struct{}, len(subQuery.Filters))
+	for _, filter := range subQuery.Filters {
+		if !isCrossDimension(filter.Dimension) {
+			return contractError(ErrorInvalidEnum, "filters.dimension", "不支持的交叉范围筛选维度")
+		}
+		if filter.Role != QueryShapeInclude && filter.Role != QueryShapeExclude {
+			return contractError(ErrorInvalidEnum, "filters.role", "筛选条件必须声明包含或排除")
+		}
+		if !queryShapeTermBelongsToQuery(filter.UserTerm, query) {
+			return contractError(ErrorInvalidValue, "filters.user_term", "筛选条件未在用户问题中确认")
+		}
+		key := string(filter.Dimension) + "\x00" + string(filter.Role) + "\x00" + normalizeExpression(filter.UserTerm)
+		if _, duplicate := seen[key]; duplicate {
+			return contractError(ErrorInvalidCombination, "filters", "筛选条件重复")
+		}
+		seen[key] = struct{}{}
+		if filter.Role == QueryShapeInclude {
+			filterDimensions[filter.Dimension] = struct{}{}
+		}
+	}
+	if _, overlaps := filterDimensions[subQuery.GroupBy.Dimension]; overlaps {
+		return contractError(ErrorInvalidCombination, "group_by", "分组维度不得同时作为筛选维度")
+	}
+	return nil
+}
+
+// ApplyCrossScopeProposal grounds model-proposed semantic roles in a formal
+// snapshot, then synthesizes the old internal execution representation from
+// product rules. The proposal itself never carries execution policy.
+func ApplyCrossScopeProposal(proposal CrossScopeProposal, query string, snapshot *ServingSnapshot) (crossScopeEvidence, error) {
+	if err := ValidateCrossScopeProposal(proposal, query); err != nil {
+		return crossScopeEvidence{}, err
+	}
+	scope := buildCrossScopeEvidence(query, snapshot)
+	if snapshot == nil || len(scope.clauses) == 0 {
+		return crossScopeEvidence{}, contractError(ErrorUnavailableValue, "scope", "正式筛选范围暂不可用")
+	}
+	usedClauses := make(map[int]struct{}, len(proposal.SubQueries))
+	decision := QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: make([]QueryShapeSubQuery, 0, len(proposal.SubQueries))}
+	for index, subQuery := range proposal.SubQueries {
+		candidate := QueryShapeSubQuery{Filters: subQuery.Filters}
+		clauseIndex, err := queryShapeClauseIndex(candidate, scope, usedClauses)
+		if err != nil {
+			return crossScopeEvidence{}, err
+		}
+		limit := queryShapeRankingLimit(scope.clauses[clauseIndex].text)
+		decision.SubQueries = append(decision.SubQueries, QueryShapeSubQuery{
+			ID:                fmt.Sprintf("cross-scope-%d", index+1),
+			Kind:              QueryShapeCross,
+			Filters:           subQuery.Filters,
+			GroupBy:           subQuery.GroupBy,
+			Statistic:         QueryShapeCurrentEffectiveJobs,
+			Order:             OrderDescending,
+			Limit:             limit,
+			IndependentCurves: true,
+		})
+		usedClauses[clauseIndex] = struct{}{}
+	}
+	return applyQueryShapeDecision(decision, query, snapshot)
+}
+
+func queryShapeRankingLimit(clause string) int {
+	if strings.Contains(clause, "全部") || strings.Contains(clause, "所有") {
+		return 0
+	}
+	if limit, ok := crossRequestedRankingLimit(clause); ok {
+		return limit
+	}
+	if isExplicitSingleRankingQuery(clause) {
+		return 1
+	}
+	return DefaultRankingLimit
+}
 
 // QueryShapeRoute is the bounded terminal route recorded in aggregate audit
 // and DEBUG metadata. It deliberately excludes source wording and model

@@ -58,8 +58,11 @@ func NewTrendRunner(provider IntentProvider, options FilterOptionsReader, summar
 	// cannot silently skip it for classified trend requests. Legacy test seams
 	// without service classification remain supported.
 	if _, classifiesModes := provider.(IntentServiceModeClassifier); classifiesModes {
-		if _, decidesShape := provider.(QueryShapeProvider); !decidesShape {
-			return nil, &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI query shape is not configured"}
+		if _, decidesRoute := provider.(QueryRouteProvider); !decidesRoute {
+			return nil, &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI query route is not configured"}
+		}
+		if _, decidesScope := provider.(CrossScopeProvider); !decidesScope {
+			return nil, &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI cross scope is not configured"}
 		}
 	}
 	tools := ServingToolService{Options: options, Summary: summary, Events: events}
@@ -276,65 +279,105 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	tools.Resolver = resolver
 	if hasClassifier && serviceTagsContain(serviceTags, ServiceTagTrend) {
 		queryShapeModel := QueryShapeModelFromContext(ctx)
-		queryShapeProvider, ok := runner.Provider.(QueryShapeProvider)
+		routeProvider, ok := runner.Provider.(QueryRouteProvider)
 		if !ok {
-			return &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI query shape is not configured"}
+			return &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI query route is not configured"}
 		}
-		decideQueryShape := func(correction *QueryShapeCorrection) (QueryShapeDecision, error) {
-			operation := "initial"
+		scopeProvider, ok := runner.Provider.(CrossScopeProvider)
+		if !ok {
+			return &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI cross scope is not configured"}
+		}
+		decideRoute := func(correction *QueryShapeCorrection) (QueryRouteDecision, error) {
+			operation := "route_initial"
 			if correction != nil {
-				operation = "correction"
+				operation = "route_correction"
 			}
 			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: operation, Status: "requested", QueryShapeModel: queryShapeModel}); err != nil {
-				return QueryShapeDecision{}, err
+				return QueryRouteDecision{}, err
 			}
-			var decision QueryShapeDecision
+			var decision QueryRouteDecision
 			var providerErr error
-			var queryShapeInput, queryShapeOutput int
-			if usageProvider, ok := runner.Provider.(QueryShapeUsageProvider); ok {
-				decision, queryShapeInput, queryShapeOutput, providerErr = usageProvider.DecideQueryShapeUsage(ctx, query, correction)
-				inputTokens += queryShapeInput
-				outputTokens += queryShapeOutput
+			var routeInput, routeOutput int
+			if usageProvider, ok := runner.Provider.(QueryRouteUsageProvider); ok {
+				decision, routeInput, routeOutput, providerErr = usageProvider.DecideQueryRouteUsage(ctx, query, correction)
+				inputTokens += routeInput
+				outputTokens += routeOutput
 			} else {
-				decision, providerErr = queryShapeProvider.DecideQueryShape(ctx, query, correction)
+				decision, providerErr = routeProvider.DecideQueryRoute(ctx, query, correction)
 			}
 			if providerErr != nil {
-				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "failed", Error: safeErrorFrom(providerErr), QueryShapeModel: queryShapeModel, InputTokens: queryShapeInput, OutputTokens: queryShapeOutput}); err != nil {
-					return QueryShapeDecision{}, err
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "route_validation", Status: "failed", Error: safeErrorFrom(providerErr), QueryShapeModel: queryShapeModel, InputTokens: routeInput, OutputTokens: routeOutput}); err != nil {
+					return QueryRouteDecision{}, err
 				}
-				return QueryShapeDecision{}, providerErr
+				return QueryRouteDecision{}, providerErr
 			}
-			if validationErr := ValidateQueryShapeDecision(decision, query); validationErr != nil {
-				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "failed", Error: safeErrorFrom(validationErr), QueryShapeModel: queryShapeModel, InputTokens: queryShapeInput, OutputTokens: queryShapeOutput}); err != nil {
-					return QueryShapeDecision{}, err
+			if validationErr := ValidateQueryRouteDecision(decision); validationErr != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "route_validation", Status: "failed", Error: safeErrorFrom(validationErr), QueryShapeModel: queryShapeModel, InputTokens: routeInput, OutputTokens: routeOutput}); err != nil {
+					return QueryRouteDecision{}, err
 				}
 				return decision, validationErr
 			}
-			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "completed", QueryShapeModel: queryShapeModel, InputTokens: queryShapeInput, OutputTokens: queryShapeOutput}); err != nil {
-				return QueryShapeDecision{}, err
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "route_validation", Status: "completed", QueryShapeModel: queryShapeModel, InputTokens: routeInput, OutputTokens: routeOutput}); err != nil {
+				return QueryRouteDecision{}, err
 			}
 			return decision, nil
 		}
+		decideCrossScope := func() (CrossScopeProposal, error) {
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope", Status: "requested", QueryShapeModel: queryShapeModel}); err != nil {
+				return CrossScopeProposal{}, err
+			}
+			var proposal CrossScopeProposal
+			var providerErr error
+			var scopeInput, scopeOutput int
+			if usageProvider, ok := runner.Provider.(CrossScopeUsageProvider); ok {
+				proposal, scopeInput, scopeOutput, providerErr = usageProvider.DecideCrossScopeUsage(ctx, query)
+				inputTokens += scopeInput
+				outputTokens += scopeOutput
+			} else {
+				proposal, providerErr = scopeProvider.DecideCrossScope(ctx, query)
+			}
+			if providerErr != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_validation", Status: "failed", Error: safeErrorFrom(providerErr), QueryShapeModel: queryShapeModel, InputTokens: scopeInput, OutputTokens: scopeOutput}); err != nil {
+					return CrossScopeProposal{}, err
+				}
+				return CrossScopeProposal{}, providerErr
+			}
+			if validationErr := ValidateCrossScopeProposal(proposal, query); validationErr != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_validation", Status: "failed", Error: safeErrorFrom(validationErr), QueryShapeModel: queryShapeModel, InputTokens: scopeInput, OutputTokens: scopeOutput}); err != nil {
+					return CrossScopeProposal{}, err
+				}
+				return proposal, validationErr
+			}
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_validation", Status: "completed", QueryShapeModel: queryShapeModel, InputTokens: scopeInput, OutputTokens: scopeOutput}); err != nil {
+				return CrossScopeProposal{}, err
+			}
+			return proposal, nil
+		}
 
-		firstDecision, queryShapeErr := decideQueryShape(nil)
-		if queryShapeErr != nil {
+		firstRoute, routeErr := decideRoute(nil)
+		firstRequestedCross := routeErr == nil && firstRoute.Route == QueryRouteCross
+		if routeErr != nil {
 			queryShapeRoute = QueryShapeRouteUnavailable
-		} else if !queryShapeRequestsCross(firstDecision) {
+		} else if !firstRequestedCross {
 			queryShapeRoute = QueryShapeRouteOrdinary
 		}
-		if tools.Cross == nil && queryShapeErr == nil && queryShapeRequestsCross(firstDecision) {
+		if tools.Cross == nil && firstRequestedCross {
 			queryShapeRoute = QueryShapeRouteUnavailable
 			return &ContractError{Code: ErrorConfigurationFailure, Field: "cross_statistics", Message: "交叉统计暂不可用"}
 		}
 		if tools.Cross != nil {
 			crossRun = newCrossStatisticsSession(query, tools.Snapshot)
 			candidateScope, _, highConfidence := highConfidenceApplicationCrossPlan(query, tools.Snapshot)
-			applyAICross := func(decision QueryShapeDecision) error {
-				if !queryShapeRequestsCross(decision) {
-					return contractError(ErrorInvalidCombination, "query_shape", "查询形状未选择交叉统计")
-				}
-				scope, err := applyQueryShapeDecision(decision, query, tools.Snapshot)
+			applyAICross := func() error {
+				proposal, err := decideCrossScope()
 				if err != nil {
+					return err
+				}
+				scope, err := ApplyCrossScopeProposal(proposal, query, tools.Snapshot)
+				if err != nil {
+					if debugErr := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_grounding", Status: "failed", Error: safeErrorFrom(err), QueryShapeModel: queryShapeModel}); debugErr != nil {
+						return debugErr
+					}
 					return err
 				}
 				crossRun.scope = scope
@@ -342,18 +385,26 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 				tools.CrossRun = crossRun
 				return nil
 			}
-			if queryShapeErr == nil && queryShapeRequestsCross(firstDecision) {
-				queryShapeErr = applyAICross(firstDecision)
-				if queryShapeErr == nil {
+			if firstRequestedCross {
+				routeErr = applyAICross()
+				if routeErr == nil {
 					queryShapeRoute = QueryShapeRouteAICross
 				}
 			}
-			if !crossRequired && highConfidence {
+			if !crossRequired && highConfidence && firstRequestedCross {
+				// The model already selected cross. A malformed semantic scope does
+				// not justify another model loop: the complete formal application
+				// scope is the only safe fallback.
+				crossRun.scope = candidateScope
+				crossRequired = true
+				tools.CrossRun = crossRun
+				queryShapeRoute = QueryShapeRouteApplicationFallback
+			} else if !crossRequired && highConfidence {
 				correction, correctionOK := queryShapeCorrectionForScope(candidateScope)
 				if correctionOK {
-					if correctedDecision, correctionErr := decideQueryShape(correction); correctionErr == nil {
-						if queryShapeRequestsCross(correctedDecision) {
-							if applyErr := applyAICross(correctedDecision); applyErr == nil {
+					if correctedRoute, correctionErr := decideRoute(correction); correctionErr == nil {
+						if correctedRoute.Route == QueryRouteCross {
+							if applyErr := applyAICross(); applyErr == nil {
 								queryShapeCorrectionStatus = QueryShapeCorrectionAccepted
 								queryShapeRoute = QueryShapeRouteRecheckedAICross
 							} else {
@@ -377,13 +428,13 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 					tools.CrossRun = crossRun
 					queryShapeRoute = QueryShapeRouteApplicationFallback
 				}
-			} else if queryShapeErr != nil && queryShapeRequestsCross(firstDecision) {
+			} else if routeErr != nil && firstRequestedCross {
 				// A model that proposed a cross scope but failed application
 				// validation must never be widened into an ordinary/global trend.
-				return queryShapeErr
+				return routeErr
 			}
-		} else if queryShapeErr != nil && queryShapeRequestsCross(firstDecision) {
-			return queryShapeErr
+		} else if routeErr != nil && firstRequestedCross {
+			return routeErr
 		}
 	} else if tools.Cross != nil && usesToolSession {
 		// Unclassified legacy callers retain the prior deterministic route.
