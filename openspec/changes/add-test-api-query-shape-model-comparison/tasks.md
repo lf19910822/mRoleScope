@@ -14,7 +14,7 @@
 ## 3. 测试 API 真实验收
 
 - [x] 3.1 运行格式化、受影响 Go 测试、完整后端测试、`git diff --check` 与严格 OpenSpec 校验；验证失败项修复后均通过。
-- [ ] 3.2 经受控 `--deploy-test-api` 部署后，启用 DEBUG，使用两种允许模型各运行固定比较集一次，只保存模型、结构化请求属性、HTTP 状态、用量、路由、纠偏和耗时；确认测试 API 健康、正式服务未变，随后关闭 DEBUG，并将结果写入 `verification.md`。
+- [x] 3.2 经受控 `--deploy-test-api` 部署后，启用 DEBUG，使用两种允许模型各运行固定比较集一次，只保存模型、结构化请求属性、HTTP 状态、用量、路由、纠偏和耗时；确认测试 API 健康、正式服务未变，随后关闭 DEBUG，并将结果写入 `verification.md`。
 
 ## Workflow follow-up
 
