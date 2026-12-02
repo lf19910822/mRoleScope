@@ -389,11 +389,64 @@ func (provider *QwenIntentProvider) DecideQueryShapeUsage(ctx context.Context, q
 	if len(content) > MaxToolOutputBytes {
 		return QueryShapeDecision{}, inputTokens, outputTokens, queryShapeContractError(ErrorLimitExceeded, "query_shape", "查询形状超出限制")
 	}
-	decision, err := DecodeQueryShapeDecision([]byte(content), query)
+	decision, err := decodeQwenQueryShapeDecision([]byte(content), query)
 	if err != nil {
 		return QueryShapeDecision{}, inputTokens, outputTokens, err
 	}
 	return decision, inputTokens, outputTokens, nil
+}
+
+// decodeQwenQueryShapeDecision keeps the application contract authoritative
+// while accepting only the two closed JSON Object variations observed from the
+// currently authorized Qwen profile. Neither variation contributes executable
+// Serving parameters: ordinary's single include is discarded, and count maps
+// to the sole supported current-effective-jobs statistic.
+func decodeQwenQueryShapeDecision(data []byte, query string) (QueryShapeDecision, error) {
+	decision, strictErr := DecodeQueryShapeDecision(data, query)
+	if strictErr == nil {
+		return decision, nil
+	}
+
+	var compatibility QueryShapeDecision
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&compatibility); err != nil {
+		return QueryShapeDecision{}, strictErr
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return QueryShapeDecision{}, strictErr
+	}
+	if compatibility.ContractVersion != QueryShapeContractVersionV1 {
+		return QueryShapeDecision{}, strictErr
+	}
+
+	normalizedQuery := normalizeExpression(query)
+	for index := range compatibility.SubQueries {
+		subQuery := &compatibility.SubQueries[index]
+		switch subQuery.Kind {
+		case QueryShapeOrdinary:
+			if !compatibleQwenOrdinaryFilter(subQuery.Filters, normalizedQuery) {
+				return QueryShapeDecision{}, strictErr
+			}
+			subQuery.Filters = nil
+		case QueryShapeCross:
+			if subQuery.Statistic == QueryShapeStatistic("count") {
+				subQuery.Statistic = QueryShapeCurrentEffectiveJobs
+			}
+		}
+	}
+	if err := ValidateQueryShapeDecision(compatibility, query); err != nil {
+		return QueryShapeDecision{}, strictErr
+	}
+	return compatibility, nil
+}
+
+func compatibleQwenOrdinaryFilter(filters []QueryShapeFilter, normalizedQuery string) bool {
+	if len(filters) != 1 {
+		return false
+	}
+	filter := filters[0]
+	return filter.Role == QueryShapeInclude && isCrossDimension(filter.Dimension) && queryShapeTermBelongsToQuery(filter.UserTerm, normalizedQuery)
 }
 
 func queryShapeUserPrompt(query string, correction *QueryShapeCorrection) (string, error) {
