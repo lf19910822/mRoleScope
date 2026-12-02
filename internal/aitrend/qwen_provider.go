@@ -43,9 +43,11 @@ type QueryShapeUsageProvider interface {
 	DecideQueryShapeUsage(context.Context, string, *QueryShapeCorrection) (QueryShapeDecision, int, int, error)
 }
 
-// QwenIntentProvider is a fixed Qwen Plus adapter for the trend intent
-// contract. It does not expose a caller-selected URL, model, or arbitrary
-// prompt and never logs request text, provider responses, or credentials.
+// QwenIntentProvider is a fixed Qwen adapter for the trend intent contract.
+// Query-shape turns use a dedicated strict-schema-capable Qwen profile; all
+// other turns retain their established profiles. It does not expose a
+// caller-selected URL, model, or arbitrary prompt and never logs request
+// text, provider responses, or credentials.
 type QwenIntentProvider struct {
 	apiKey     string
 	endpoint   string
@@ -100,7 +102,7 @@ func NewQwenIntentProvider(apiKey, workspaceID string, httpClient *http.Client) 
 
 type qwenTrendRequest struct {
 	EnableThinking bool                     `json:"enable_thinking"`
-	MaxTokens      int                      `json:"max_tokens"`
+	MaxTokens      int                      `json:"max_tokens,omitempty"`
 	Stream         bool                     `json:"stream,omitempty"`
 	Messages       []qwenTrendMessage       `json:"messages"`
 	Model          string                   `json:"model"`
@@ -109,6 +111,8 @@ type qwenTrendRequest struct {
 	Tools          []qwenTool               `json:"tools,omitempty"`
 	Temperature    float64                  `json:"temperature"`
 }
+
+const qwenQueryShapeModel = "qwen3.7-plus"
 
 type qwenTrendMessage struct {
 	Role       string         `json:"role"`
@@ -385,12 +389,11 @@ func (provider *QwenIntentProvider) DecideQueryShapeUsage(ctx context.Context, q
 	}
 	payload, err := provider.requestTrendTurn(ctx, "decide_query_shape", qwenTrendRequest{
 		EnableThinking: false,
-		MaxTokens:      420,
 		Messages: []qwenTrendMessage{
 			{Role: "system", Content: queryShapePromptV1},
 			{Role: "user", Content: userPrompt},
 		},
-		Model: "qwen-plus",
+		Model: qwenQueryShapeModel,
 		ResponseFormat: &qwenTrendResponseFormat{
 			Type:       "json_schema",
 			JSONSchema: &qwenTrendJSONSchema{Name: QueryShapeContractVersionV1, Strict: true, Schema: queryShapeSchemaV1},

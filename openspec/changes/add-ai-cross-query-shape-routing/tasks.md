@@ -11,6 +11,7 @@
 - [x] 2.1 定义可选的 `QueryShapeProvider` 及带用量的扩展接口，并为 Qwen 适配器实现初判和一次重判的紧凑提示词、strict JSON Schema、输出解码与安全错误映射；验证 provider/contract 单元测试覆盖有效、空、无效及超时响应。
 - [x] 2.2 为 Qwen HTTP 适配器添加请求级测试，断言查询形状初判和重判均包含 strict schema、没有 `tools`，且重判仅含服务器生成的用户片段/筛选或分组角色；验证 `go test ./internal/aitrend -run 'TestQwen.*QueryShape|TestQwen.*Planning.*Final'` 通过。
 - [x] 2.3 为确定性规则已命中和未命中的趋势请求补充契约测试，确认两者都先执行一次 `QueryShapeProvider`；同时验证缺少该能力的生产趋势 Provider 安全地配置失败而不能绕过 AI 查询形状阶段；验证 `go test ./internal/aitrend -run 'Test.*QueryShape.*(Required|Deterministic|Compatibility)'` 通过。
+- [ ] 2.4 为查询形状 Qwen HTTP 请求先补充回归用例：初判/重判固定使用 `qwen3.7-plus`、严格 JSON Schema、无 `tools` 且省略 `max_tokens`；保持工具规划和最终交付的既有 `qwen-plus` 配置不变。以该失败用例实现独立结构化输出 profile，并在受控 DEBUG 中验收普通 C++ 和后台技术交叉请求均不再出现 `invalid_json`。
 
 ## 3. Runner 路由、纠正和交付
 
