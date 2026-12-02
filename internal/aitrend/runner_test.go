@@ -889,6 +889,53 @@ func TestTrendRunnerEndToEndQueryShapeCrossAndOrdinaryRequests(t *testing.T) {
 	})
 }
 
+func TestTrendRunnerContinuesOrdinaryPlanningWhenQueryShapeIsUnavailable(t *testing.T) {
+	options := crossTestSnapshot().options
+	options.TechnologyKeywords = append(options.TechnologyKeywords, jdserving.TechnologyKeywordFilterOption{
+		Category: jdserving.FilterOption{Value: "programming-languages", Label: "编程语言"}, Value: "cpp", Label: "C++",
+	})
+	intent := Intent{ContractVersion: ContractVersionV1, SubQueries: []SubQuery{{
+		ID: "cpp", Dimension: DimensionTechnology, Expressions: []string{"cpp"},
+		Ranking: RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 1},
+	}}, TimeRange: TimeRange{Kind: RangeMonth}, Output: OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine}}
+	intentJSON, err := json.Marshal(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &runnerClassifierProvider{
+		tags:          []ServiceTag{ServiceTagTrend},
+		queryShapeErr: errors.New("query shape provider unavailable"),
+		turns: []scriptedToolTurn{
+			{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"cpp","range":"month"}]`)}}},
+			{Intent: intentJSON},
+		},
+	}
+	runner, err := NewTrendRunner(provider, runnerOptionsReader{options: options}, languageSummaryReader{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stats TrendRunStats
+	runner.StatsSink = func(value TrendRunStats) { stats = value }
+	var events []StreamEvent
+	if err := runner.Run(context.Background(), "C++ 的岗位数量趋势", func(event StreamEvent) error {
+		events = append(events, event)
+		return nil
+	}); err != nil {
+		t.Fatalf("ordinary trend was blocked by unavailable query shape: %v", err)
+	}
+	if provider.queryShapeCalls != 1 || provider.turnCalls != 2 {
+		t.Fatalf("calls = query-shape:%d planner:%d", provider.queryShapeCalls, provider.turnCalls)
+	}
+	if stats.QueryShapeRoute != QueryShapeRouteUnavailable || stats.QueryShapeCorrectionStatus != QueryShapeCorrectionNotNeeded {
+		t.Fatalf("query shape stats = %#v", stats)
+	}
+	for _, event := range events {
+		if event.Type == StreamEventOperation && event.Tool == string(ToolCrossStatistics) {
+			t.Fatalf("ordinary compatibility fallback invoked cross statistics: %#v", events)
+		}
+	}
+}
+
 func TestTrendRunnerControlledDebugQueryShapeAcceptance(t *testing.T) {
 	backendTechnologyDecision := func(groupTerm string) QueryShapeDecision {
 		return QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{

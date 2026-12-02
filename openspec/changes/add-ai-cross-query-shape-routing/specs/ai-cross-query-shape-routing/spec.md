@@ -38,17 +38,21 @@
 - **WHEN** AI 的查询形状包含任意 SQL、岗位标识、原始 JD 内容或未受支持的执行参数
 - **THEN** 系统 SHALL 拒绝该形状，且不得将该内容发送到 Serving 聚合或用户流式事件
 
-### Requirement: Query-shape uses a strict-schema-capable provider profile
+### Requirement: Query-shape has an entitlement-safe structured transport profile
 
-Qwen 查询形状初判和唯一允许的重判 SHALL 使用 `qwen3.7-plus`、`response_format.type=json_schema` 和 `strict=true`，并 SHALL 省略 `max_tokens` 及 `tools`。普通工具规划和最终交付 SHALL 保持既有模型/工具配置，不得为此将工具调用和严格 schema 合并到同一次模型调用。
+Qwen 查询形状初判和唯一允许的重判 SHALL 使用当前北京工作区已获授权的 `qwen-plus`、`response_format.type=json_object`，并 SHALL 省略 `max_tokens` 及 `tools`。应用 SHALL 对返回内容执行既有版本化严格解码和语义验证；JSON Object 仅保证有效 JSON，不得被当作执行授权。普通工具规划和最终交付 SHALL 保持既有模型/工具配置，不得为此将工具调用和结构化输出合并到同一次模型调用。
 
 #### Scenario: An ordinary request receives a schema-conformant decision
 - **WHEN** 用户仅请求“C++ 的岗位数量趋势”
-- **THEN** 查询形状回合 SHALL 以无工具、无 `max_tokens` 的严格 schema 配置返回可解码的 ordinary 决定，随后进入既有单维趋势规划
+- **THEN** 查询形状回合 SHALL 以无工具、无 `max_tokens` 的 JSON Object 配置返回内容；应用只在其通过严格解码后采用 ordinary 决定，随后进入既有单维趋势规划
 
 #### Scenario: A cross request keeps strict schema separate from tools
 - **WHEN** 用户询问“后台岗位主要用了哪些技术”
-- **THEN** 查询形状回合 SHALL 使用上述严格 schema 配置；其后的交叉统计仍由应用执行，且该回合不得发送任何工具定义
+- **THEN** 查询形状回合 SHALL 使用上述 JSON Object 配置；其后的交叉统计仍由应用执行，且该回合不得发送任何工具定义
+
+#### Scenario: An unavailable query-shape call does not block an unscoped trend
+- **WHEN** 查询形状初判不可用或未通过严格解码，且应用未从用户原话和正式快照确认完整交叉范围
+- **THEN** 系统 SHALL 记录 `unavailable` 路由并继续既有普通趋势工具规划；不得将该不可用决定当作筛选条件、交叉统计或全局替代答案
 
 ### Requirement: Application validates and owns cross-statistics execution
 

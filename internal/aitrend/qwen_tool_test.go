@@ -286,7 +286,7 @@ func TestQwenIntentProviderClassifiesServiceModesWithStrictNoToolRequest(t *test
 	}
 }
 
-func TestQwenIntentProviderDecidesQueryShapeWithStrictNoToolRequest(t *testing.T) {
+func TestQwenIntentProviderDecidesQueryShapeWithJSONObjectNoToolRequest(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
@@ -300,8 +300,8 @@ func TestQwenIntentProviderDecidesQueryShapeWithStrictNoToolRequest(t *testing.T
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Model != "qwen3.7-plus" || len(body.Tools) != 0 || body.Max != nil || body.Format.JSONSchema == nil || !body.Format.JSONSchema.Strict || !strings.Contains(string(body.Format.JSONSchema.Schema), QueryShapeContractVersionV1) {
-			t.Fatalf("query shape request is not strict and tool-free: %#v", body)
+		if body.Model != "qwen-plus" || len(body.Tools) != 0 || body.Max != nil || body.Format.Type != "json_object" || body.Format.JSONSchema != nil {
+			t.Fatalf("query shape request is not JSON-object and tool-free: %#v", body)
 		}
 		if len(body.Messages) != 2 || !strings.Contains(body.Messages[0].Content, "查询形状") || !strings.Contains(body.Messages[1].Content, "后台岗位主要用了哪些技术") {
 			t.Fatalf("query shape messages = %#v", body.Messages)
