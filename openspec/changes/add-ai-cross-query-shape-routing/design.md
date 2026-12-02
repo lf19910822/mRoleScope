@@ -38,6 +38,8 @@ The contract does not contain formal option values, SQL, SQL-like filters, job/J
 
 `QueryShapeProvider` is required for every production Provider that can service a `trend` request; test doubles must implement the same contract. The runner treats a missing query-shape capability as a safe configuration failure rather than silently taking a deterministic cross route. The production Qwen adapter implements it using a dedicated request with `tools` omitted and a strict `response_format` JSON schema. Its correction method uses the same schema and no tools. Token usage is returned through a companion optional usage interface so runner accounting remains complete.
 
+The Qwen query-shape request is a dedicated structured-output profile: it uses `qwen3.7-plus`, which supports strict JSON Schema, explicitly disables thinking, supplies the existing versioned schema, and omits `max_tokens`. The latter is required because an output cap can truncate a structured JSON response. Tool planning and final delivery retain their existing `qwen-plus` profiles: this change does not ask a single model request to combine tools and strict schema, nor does it change the established tool-call behavior. The adapter keeps local strict decoding and semantic validation as a second boundary; provider structured output ensures the wire shape, while application code continues to decide whether a proposed shape is safe to execute.
+
 This is intentionally a third model turn type rather than a tool-planning prompt extension. Combining it with tool planning would let the model spend tools before the routing decision; combining it with final delivery would recreate the unsupported “tools plus strict response schema” shape. A purely application-rule solution was rejected because the exact failure is a natural expression that the rule list does not reliably recognize.
 
 ### 2. Treat formal snapshot evidence as validator and fallback input, not as the only router
@@ -75,6 +77,7 @@ Reusing `AuditToolRecord` was rejected: those rows semantically mean Serving too
 ## Risks / Trade-offs
 
 - [An extra model request adds latency and failure surface] → The request is bounded, uses a compact schema with no tools, and only one correction is allowed. A complete high-confidence application plan prevents the correction failure from blocking a scoped result.
+- [The legacy `qwen-plus` profile accepts a schema field but does not enforce JSON Schema] → The query-shape call uses the documented `qwen3.7-plus` strict-schema profile, has a request-boundary regression test, and is rechecked with controlled DEBUG acceptance before release. Other turn types remain on their established profile.
 - [Model wording may name a valid dimension but an invented or incomplete condition] → Validation requires original-query span ownership plus snapshot resolution; invalid conditions never reach Serving execution.
 - [Snapshot loading occurs before ordinary planning] → It is a single existing options read, reused to initialize the resolver and registry; no second snapshot may be loaded for the same request.
 - [A deterministic fallback could overrule the model] → It can happen only with a complete, non-ambiguous evidence-to-plan mapping, is visible in bounded audit/DEBUG metadata, and never expands the requested scope.

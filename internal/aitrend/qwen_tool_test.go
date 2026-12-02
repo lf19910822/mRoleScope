@@ -20,9 +20,13 @@ func TestQwenIntentProviderToolTurnRoundTrip(t *testing.T) {
 			Tools    []qwenTool         `json:"tools"`
 			Format   json.RawMessage    `json:"response_format"`
 			Result   string             `json:"result_format"`
+			Model    string             `json:"model"`
 		}
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
 			t.Fatal(err)
+		}
+		if body.Model != "qwen-plus" {
+			t.Fatalf("tool/finalization model = %q, want qwen-plus", body.Model)
 		}
 		if requests == 1 {
 			if body.Result != "message" {
@@ -290,12 +294,13 @@ func TestQwenIntentProviderDecidesQueryShapeWithStrictNoToolRequest(t *testing.T
 			Messages []qwenTrendMessage      `json:"messages"`
 			Tools    []qwenTool              `json:"tools"`
 			Format   qwenTrendResponseFormat `json:"response_format"`
-			Max      int                     `json:"max_tokens"`
+			Max      *int                    `json:"max_tokens"`
+			Model    string                  `json:"model"`
 		}
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if len(body.Tools) != 0 || body.Max != 420 || body.Format.JSONSchema == nil || !body.Format.JSONSchema.Strict || !strings.Contains(string(body.Format.JSONSchema.Schema), QueryShapeContractVersionV1) {
+		if body.Model != "qwen3.7-plus" || len(body.Tools) != 0 || body.Max != nil || body.Format.JSONSchema == nil || !body.Format.JSONSchema.Strict || !strings.Contains(string(body.Format.JSONSchema.Schema), QueryShapeContractVersionV1) {
 			t.Fatalf("query shape request is not strict and tool-free: %#v", body)
 		}
 		if len(body.Messages) != 2 || !strings.Contains(body.Messages[0].Content, "查询形状") || !strings.Contains(body.Messages[1].Content, "后台岗位主要用了哪些技术") {
