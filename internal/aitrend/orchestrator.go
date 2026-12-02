@@ -23,20 +23,22 @@ type Orchestrator struct {
 }
 
 type OrchestrationResult struct {
-	Intent               Intent
-	AgentResponse        AgentResponse
-	AIAttempts           int
-	ToolResults          []ToolCallResult
-	Partial              bool
-	Stopped              bool
-	InputTokens          int
-	OutputTokens         int
-	ReplyQualityWarnings []string
-	ServiceTags          []ServiceTag
-	ClassificationStatus string
-	ClassificationInput  int
-	ClassificationOutput int
-	ClassificationTime   time.Duration
+	Intent                     Intent
+	AgentResponse              AgentResponse
+	AIAttempts                 int
+	ToolResults                []ToolCallResult
+	Partial                    bool
+	Stopped                    bool
+	InputTokens                int
+	OutputTokens               int
+	ReplyQualityWarnings       []string
+	ServiceTags                []ServiceTag
+	ClassificationStatus       string
+	ClassificationInput        int
+	ClassificationOutput       int
+	ClassificationTime         time.Duration
+	QueryShapeRoute            QueryShapeRoute
+	QueryShapeCorrectionStatus QueryShapeCorrectionStatus
 }
 
 func (orchestrator Orchestrator) Run(ctx context.Context) (OrchestrationResult, error) {

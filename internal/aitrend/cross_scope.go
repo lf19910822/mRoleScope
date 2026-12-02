@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"mrolescope/internal/jdanalysis"
 )
 
 // A Chinese ranking phrase commonly has a space between "前" and the number
@@ -124,6 +126,11 @@ func buildCrossScopeEvidence(query string, snapshot *ServingSnapshot, selections
 	} {
 		for _, option := range entry.options {
 			add(entry.dimension, option.Value, option.Label, false)
+			if entry.dimension == DimensionJobFamily {
+				for _, alias := range jdanalysis.JobFamilyAliases(option.Value) {
+					add(entry.dimension, option.Value, alias, false)
+				}
+			}
 		}
 	}
 	// A clear repeated question boundary can separate conditions without
@@ -500,7 +507,7 @@ func crossRequestedGrouping(text string, mentions []crossScopeMention) Dimension
 	if strings.Contains(text, "按地点") || strings.Contains(text, "哪些地点") || strings.Contains(text, "城市排名") {
 		return DimensionLocation
 	}
-	if strings.Contains(text, "按技术") || strings.Contains(text, "哪些技术") || strings.Contains(text, "技术排名") || strings.Contains(text, "技术对应") {
+	if strings.Contains(text, "按技术") || strings.Contains(text, "哪些技术") || strings.Contains(text, "技术排名") || strings.Contains(text, "技术对应") || strings.Contains(text, "主要用了哪些技术") || strings.Contains(text, "主要用哪些技术") || strings.Contains(text, "常用什么技术") {
 		return DimensionTechnology
 	}
 	for _, mention := range mentions {

@@ -91,3 +91,26 @@ func TestServiceModeAuditMigrationAddsOnlyBoundedClassificationSummary(t *testin
 		}
 	}
 }
+
+func TestQueryShapeAuditMigrationAddsOnlyBoundedRouteSummary(t *testing.T) {
+	_, sourceFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	migrationPath := filepath.Join(filepath.Dir(sourceFile), "..", "..", "migrations", "000041_ai_trend_query_shape_audit.up.sql")
+	migration, err := os.ReadFile(migrationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := string(migration)
+	for _, required := range []string{"query_shape_route", "query_shape_correction_status", "application_fallback", "timed_out", "query_shape_route_valid", "query_shape_correction_status_valid"} {
+		if !strings.Contains(schema, required) {
+			t.Fatalf("migration missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{"raw_user_text", "prompt_text", "model_response", "jd_body", "connection_string", "password", "secret", "sql", "evidence"} {
+		if strings.Contains(strings.ToLower(schema), forbidden) {
+			t.Fatalf("migration contains forbidden audit field %q", forbidden)
+		}
+	}
+}

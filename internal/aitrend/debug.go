@@ -16,24 +16,26 @@ type DebugTraceSink interface {
 }
 
 type DebugTraceEvent struct {
-	Sequence        int             `json:"sequence"`
-	Type            string          `json:"type"`
-	Phase           AgentTurnPhase  `json:"phase,omitempty"`
-	Operation       string          `json:"operation,omitempty"`
-	Status          string          `json:"status,omitempty"`
-	Tool            string          `json:"tool,omitempty"`
-	Params          json.RawMessage `json:"params,omitempty"`
-	Result          json.RawMessage `json:"result,omitempty"`
-	Body            json.RawMessage `json:"body,omitempty"`
-	HTTPStatus      int             `json:"http_status,omitempty"`
-	Error           *SafeError      `json:"error,omitempty"`
-	Intent          *Intent         `json:"intent,omitempty"`
-	Draft           *Draft          `json:"draft,omitempty"`
-	Stream          *StreamEvent    `json:"stream,omitempty"`
-	TraceID         string          `json:"trace_id,omitempty"`
-	TraceURL        string          `json:"trace_url,omitempty"`
-	ExportStatus    string          `json:"upload_status,omitempty"`
-	ExportErrorCode string          `json:"upload_error_code,omitempty"`
+	Sequence                   int                        `json:"sequence"`
+	Type                       string                     `json:"type"`
+	Phase                      AgentTurnPhase             `json:"phase,omitempty"`
+	Operation                  string                     `json:"operation,omitempty"`
+	Status                     string                     `json:"status,omitempty"`
+	Tool                       string                     `json:"tool,omitempty"`
+	Params                     json.RawMessage            `json:"params,omitempty"`
+	Result                     json.RawMessage            `json:"result,omitempty"`
+	Body                       json.RawMessage            `json:"body,omitempty"`
+	HTTPStatus                 int                        `json:"http_status,omitempty"`
+	Error                      *SafeError                 `json:"error,omitempty"`
+	Intent                     *Intent                    `json:"intent,omitempty"`
+	Draft                      *Draft                     `json:"draft,omitempty"`
+	Stream                     *StreamEvent               `json:"stream,omitempty"`
+	TraceID                    string                     `json:"trace_id,omitempty"`
+	TraceURL                   string                     `json:"trace_url,omitempty"`
+	ExportStatus               string                     `json:"upload_status,omitempty"`
+	ExportErrorCode            string                     `json:"upload_error_code,omitempty"`
+	QueryShapeRoute            QueryShapeRoute            `json:"query_shape_route,omitempty"`
+	QueryShapeCorrectionStatus QueryShapeCorrectionStatus `json:"query_shape_correction_status,omitempty"`
 }
 
 const (
@@ -47,6 +49,7 @@ const (
 	DebugEventDraft         = "draft"
 	DebugEventTerminal      = "terminal"
 	DebugEventTraceLink     = "trace_link"
+	DebugEventQueryShape    = "query_shape"
 )
 
 const debugProviderBodyLimit = 4 << 20

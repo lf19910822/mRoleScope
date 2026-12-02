@@ -1,6 +1,7 @@
 package aitrend
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -58,5 +59,63 @@ func TestAuditRecordStoresBoundedServiceClassificationSummary(t *testing.T) {
 	record.ServiceTags = []ServiceTag{ServiceTagTrend, ServiceTagTrend}
 	if err := record.Validate(); err == nil {
 		t.Fatal("duplicate service tags accepted")
+	}
+}
+
+func TestAuditRecordStoresOnlyBoundedQueryShapeOutcome(t *testing.T) {
+	created := time.Now().UTC()
+	for _, outcome := range []struct {
+		route      QueryShapeRoute
+		correction QueryShapeCorrectionStatus
+	}{
+		{QueryShapeRouteOrdinary, QueryShapeCorrectionNotNeeded},
+		{QueryShapeRouteAICross, QueryShapeCorrectionNotNeeded},
+		{QueryShapeRouteRecheckedAICross, QueryShapeCorrectionAccepted},
+		{QueryShapeRouteApplicationFallback, QueryShapeCorrectionTimedOut},
+		{QueryShapeRouteUnavailable, QueryShapeCorrectionInvalid},
+		{}, // pre-migration rows read as safe defaults
+	} {
+		record := AuditRecord{
+			RequestHash: HashRequest([]byte("query-shape")), ContractVersion: ContractVersionV1, ValidationStatus: "valid", Status: "success",
+			QueryShapeRoute: outcome.route, QueryShapeCorrectionStatus: outcome.correction,
+			CreatedAt: created, ExpiresAt: created.Add(AuditRetention),
+		}
+		if err := record.Validate(); err != nil {
+			t.Fatalf("outcome=%#v err=%v", outcome, err)
+		}
+	}
+	invalid := AuditRecord{RequestHash: HashRequest([]byte("invalid-query-shape")), ContractVersion: ContractVersionV1, ValidationStatus: "valid", Status: "success", QueryShapeRoute: "raw_user_text", QueryShapeCorrectionStatus: "prompt_text", CreatedAt: created, ExpiresAt: created.Add(AuditRetention)}
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("unbounded query-shape audit values accepted")
+	}
+}
+
+func TestAuditRecordMapsEveryQueryShapeTerminalWithoutSourceData(t *testing.T) {
+	created := time.Now().UTC()
+	for _, outcome := range []struct {
+		route      QueryShapeRoute
+		correction QueryShapeCorrectionStatus
+	}{
+		{QueryShapeRouteOrdinary, QueryShapeCorrectionNotNeeded},
+		{QueryShapeRouteAICross, QueryShapeCorrectionNotNeeded},
+		{QueryShapeRouteRecheckedAICross, QueryShapeCorrectionAccepted},
+		{QueryShapeRouteApplicationFallback, QueryShapeCorrectionTimedOut},
+	} {
+		record := newAuditRecord("后台岗位主要用了哪些技术？", OrchestrationResult{
+			AgentResponse:   AgentResponse{ContractVersion: AgentContractVersionV1, ResponseModes: []ResponseMode{ResponseModeTrend}},
+			QueryShapeRoute: outcome.route, QueryShapeCorrectionStatus: outcome.correction,
+		}, nil, 0, 0, nil, created, created.Add(time.Second), nil)
+		if err := record.Validate(); err != nil || record.QueryShapeRoute != outcome.route || record.QueryShapeCorrectionStatus != outcome.correction {
+			t.Fatalf("outcome=%#v record=%#v err=%v", outcome, record, err)
+		}
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{"后台岗位", "主要用了哪些技术", "prompt", "model_response", "jd_body", "sql"} {
+			if strings.Contains(strings.ToLower(string(data)), strings.ToLower(forbidden)) {
+				t.Fatalf("audit record leaked %q: %s", forbidden, data)
+			}
+		}
 	}
 }

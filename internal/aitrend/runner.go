@@ -30,26 +30,37 @@ type TrendRunner struct {
 // TrendRunStats is an in-memory handoff for evaluation and diagnostics. It is
 // never part of the public user response and does not replace aggregate audit.
 type TrendRunStats struct {
-	InputTokens          int
-	OutputTokens         int
-	ServiceTags          []ServiceTag
-	ClassificationStatus string
-	ClassificationInput  int
-	ClassificationOutput int
-	ClassificationTime   time.Duration
-	ToolCalls            int
-	ToolFailures         int
-	DraftCurveCount      int
-	Intent               *Intent
-	ResponseModes        []ResponseMode
-	ReplyQualityWarnings []string
-	StartedAt            time.Time
-	CompletedAt          time.Time
+	InputTokens                int
+	OutputTokens               int
+	ServiceTags                []ServiceTag
+	ClassificationStatus       string
+	ClassificationInput        int
+	ClassificationOutput       int
+	ClassificationTime         time.Duration
+	ToolCalls                  int
+	ToolFailures               int
+	DraftCurveCount            int
+	Intent                     *Intent
+	ResponseModes              []ResponseMode
+	ReplyQualityWarnings       []string
+	QueryShapeRoute            QueryShapeRoute
+	QueryShapeCorrectionStatus QueryShapeCorrectionStatus
+	StartedAt                  time.Time
+	CompletedAt                time.Time
 }
 
 func NewTrendRunner(provider IntentProvider, options FilterOptionsReader, summary jdserving.TrendSummaryReader, events TrendEventReader) (*TrendRunner, error) {
 	if provider == nil || options == nil || summary == nil {
 		return nil, &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI is not configured"}
+	}
+	// Providers that classify service modes can enter the production trend
+	// flow. Require the semantic query-shape boundary up front so a deployment
+	// cannot silently skip it for classified trend requests. Legacy test seams
+	// without service classification remain supported.
+	if _, classifiesModes := provider.(IntentServiceModeClassifier); classifiesModes {
+		if _, decidesShape := provider.(QueryShapeProvider); !decidesShape {
+			return nil, &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI query shape is not configured"}
+		}
 	}
 	tools := ServingToolService{Options: options, Summary: summary, Events: events}
 	tools.Cross, _ = options.(jdserving.CrossStatisticsBatchReader)
@@ -106,6 +117,8 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	var result OrchestrationResult
 	var draft *Draft
 	var replyQualityWarnings []string
+	queryShapeRoute := QueryShapeRouteNotAttempted
+	queryShapeCorrectionStatus := QueryShapeCorrectionNotNeeded
 	defer func() {
 		if runner == nil || runner.StatsSink == nil {
 			return
@@ -136,8 +149,10 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 				}
 				return len(draft.Curves)
 			}(),
-			ResponseModes:        append([]ResponseMode(nil), result.AgentResponse.ResponseModes...),
-			ReplyQualityWarnings: append([]string(nil), replyQualityWarnings...),
+			ResponseModes:              append([]ResponseMode(nil), result.AgentResponse.ResponseModes...),
+			ReplyQualityWarnings:       append([]string(nil), replyQualityWarnings...),
+			QueryShapeRoute:            queryShapeRoute,
+			QueryShapeCorrectionStatus: queryShapeCorrectionStatus,
 			Intent: func() *Intent {
 				if result.Intent.ContractVersion == "" {
 					return nil
@@ -259,11 +274,130 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	tools := runner.Tools
 	tools.Snapshot = newServingSnapshot(options)
 	tools.Resolver = resolver
-	if tools.Cross != nil && usesToolSession {
+	if hasClassifier && serviceTagsContain(serviceTags, ServiceTagTrend) {
+		queryShapeProvider, ok := runner.Provider.(QueryShapeProvider)
+		if !ok {
+			return &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI query shape is not configured"}
+		}
+		decideQueryShape := func(correction *QueryShapeCorrection) (QueryShapeDecision, error) {
+			operation := "initial"
+			if correction != nil {
+				operation = "correction"
+			}
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: operation, Status: "requested"}); err != nil {
+				return QueryShapeDecision{}, err
+			}
+			var decision QueryShapeDecision
+			var providerErr error
+			if usageProvider, ok := runner.Provider.(QueryShapeUsageProvider); ok {
+				var input, output int
+				decision, input, output, providerErr = usageProvider.DecideQueryShapeUsage(ctx, query, correction)
+				inputTokens += input
+				outputTokens += output
+			} else {
+				decision, providerErr = queryShapeProvider.DecideQueryShape(ctx, query, correction)
+			}
+			if providerErr != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "failed", Error: safeErrorFrom(providerErr)}); err != nil {
+					return QueryShapeDecision{}, err
+				}
+				return QueryShapeDecision{}, providerErr
+			}
+			if validationErr := ValidateQueryShapeDecision(decision, query); validationErr != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "failed", Error: safeErrorFrom(validationErr)}); err != nil {
+					return QueryShapeDecision{}, err
+				}
+				return decision, validationErr
+			}
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "completed"}); err != nil {
+				return QueryShapeDecision{}, err
+			}
+			return decision, nil
+		}
+
+		firstDecision, queryShapeErr := decideQueryShape(nil)
+		if queryShapeErr != nil {
+			queryShapeRoute = QueryShapeRouteUnavailable
+		} else if !queryShapeRequestsCross(firstDecision) {
+			queryShapeRoute = QueryShapeRouteOrdinary
+		}
+		if tools.Cross == nil && queryShapeErr == nil && queryShapeRequestsCross(firstDecision) {
+			queryShapeRoute = QueryShapeRouteUnavailable
+			return &ContractError{Code: ErrorConfigurationFailure, Field: "cross_statistics", Message: "交叉统计暂不可用"}
+		}
+		if tools.Cross != nil {
+			crossRun = newCrossStatisticsSession(query, tools.Snapshot)
+			candidateScope, _, highConfidence := highConfidenceApplicationCrossPlan(query, tools.Snapshot)
+			applyAICross := func(decision QueryShapeDecision) error {
+				if !queryShapeRequestsCross(decision) {
+					return contractError(ErrorInvalidCombination, "query_shape", "查询形状未选择交叉统计")
+				}
+				scope, err := applyQueryShapeDecision(decision, query, tools.Snapshot)
+				if err != nil {
+					return err
+				}
+				crossRun.scope = scope
+				crossRequired = true
+				tools.CrossRun = crossRun
+				return nil
+			}
+			if queryShapeErr == nil && queryShapeRequestsCross(firstDecision) {
+				queryShapeErr = applyAICross(firstDecision)
+				if queryShapeErr == nil {
+					queryShapeRoute = QueryShapeRouteAICross
+				}
+			}
+			if !crossRequired && highConfidence {
+				correction, correctionOK := queryShapeCorrectionForScope(candidateScope)
+				if correctionOK {
+					if correctedDecision, correctionErr := decideQueryShape(correction); correctionErr == nil {
+						if queryShapeRequestsCross(correctedDecision) {
+							if applyErr := applyAICross(correctedDecision); applyErr == nil {
+								queryShapeCorrectionStatus = QueryShapeCorrectionAccepted
+								queryShapeRoute = QueryShapeRouteRecheckedAICross
+							} else {
+								queryShapeCorrectionStatus = QueryShapeCorrectionInvalid
+							}
+						} else {
+							queryShapeCorrectionStatus = QueryShapeCorrectionRejected
+						}
+					} else {
+						queryShapeCorrectionStatus = queryShapeCorrectionStatusForError(correctionErr)
+					}
+				} else {
+					queryShapeCorrectionStatus = QueryShapeCorrectionFailed
+				}
+				// The correction is deliberately terminal: ordinary, invalid,
+				// failed, or timed-out corrections all fall through to the same
+				// fully proven application plan without another model turn.
+				if !crossRequired {
+					crossRun.scope = candidateScope
+					crossRequired = true
+					tools.CrossRun = crossRun
+					queryShapeRoute = QueryShapeRouteApplicationFallback
+				}
+			} else if queryShapeErr != nil {
+				return queryShapeErr
+			}
+		} else if queryShapeErr != nil {
+			return queryShapeErr
+		}
+	} else if tools.Cross != nil && usesToolSession {
+		// Unclassified legacy callers retain the prior deterministic route.
 		crossRun = newCrossStatisticsSession(query, tools.Snapshot)
 		crossRequired = requiresCrossStatistics(crossRun.scope)
 		if crossRequired {
 			tools.CrossRun = crossRun
+		}
+	}
+	if hasClassifier && serviceTagsContain(serviceTags, ServiceTagTrend) {
+		result.QueryShapeRoute = queryShapeRoute
+		result.QueryShapeCorrectionStatus = queryShapeCorrectionStatus
+		if err := recordDebug(ctx, DebugTraceEvent{
+			Type: DebugEventQueryShape, Operation: "terminal", Status: string(queryShapeRoute),
+			QueryShapeRoute: queryShapeRoute, QueryShapeCorrectionStatus: queryShapeCorrectionStatus,
+		}); err != nil {
+			return err
 		}
 	}
 	registry, err = tools.Registry()
@@ -295,13 +429,15 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		crossResult, statisticsErr := executeApplicationCrossStatistics(ctx, registry, applicationPlan.statistics, streamEmit)
 		applicationCrossToolResult = &crossResult
 		result = OrchestrationResult{
-			ToolResults:          []ToolCallResult{crossResult},
-			ServiceTags:          append([]ServiceTag(nil), serviceTags...),
-			ClassificationStatus: classificationStatus,
-			ClassificationInput:  classificationInput,
-			ClassificationOutput: classificationOutput,
-			ClassificationTime:   classificationDuration,
-			AgentResponse:        AgentResponse{ContractVersion: AgentContractVersionV1, ResponseModes: []ResponseMode{ResponseModeTrend}},
+			ToolResults:                []ToolCallResult{crossResult},
+			ServiceTags:                append([]ServiceTag(nil), serviceTags...),
+			ClassificationStatus:       classificationStatus,
+			ClassificationInput:        classificationInput,
+			ClassificationOutput:       classificationOutput,
+			ClassificationTime:         classificationDuration,
+			QueryShapeRoute:            queryShapeRoute,
+			QueryShapeCorrectionStatus: queryShapeCorrectionStatus,
+			AgentResponse:              AgentResponse{ContractVersion: AgentContractVersionV1, ResponseModes: []ResponseMode{ResponseModeTrend}},
 		}
 		if statisticsErr != nil {
 			return finishCrossWithoutDraft(statisticsErr)
@@ -358,6 +494,8 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	result.ClassificationInput = classificationInput
 	result.ClassificationOutput = classificationOutput
 	result.ClassificationTime = classificationDuration
+	result.QueryShapeRoute = queryShapeRoute
+	result.QueryShapeCorrectionStatus = queryShapeCorrectionStatus
 	if err != nil {
 		if crossRequired && ctx.Err() == nil {
 			if deliveryErr := emitCrossChartUnavailable(ctx, streamEmit); deliveryErr != nil {
@@ -929,6 +1067,34 @@ func (runner *TrendRunner) persistAudit(ctx context.Context, query string, resul
 	// from request cancellation while keeping a short bounded write timeout.
 	auditContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
+	completedAt := time.Now()
+	record := newAuditRecord(query, result, draft, inputTokens, outputTokens, operations, startedAt, completedAt, runErr)
+	auditID, err := runner.Audit.Insert(auditContext, record)
+	if err != nil {
+		return
+	}
+	for index, operation := range operations {
+		if index >= MaxToolCalls || operation.Tool == "" {
+			break
+		}
+		ended := operation.EndedAt
+		statusValue := string(operation.Status)
+		if ended.IsZero() {
+			// An operation can still be open when the client cancels or the
+			// stream callback fails. PostgreSQL requires a terminal timestamp
+			// for every status except running, so record that interrupted work
+			// as skipped rather than creating an invalid audit row.
+			statusValue = "skipped"
+			ended = completedAt
+		} else if statusValue == "" || statusValue == string(StreamRunning) {
+			statusValue = string(StreamFailed)
+		}
+		_ = runner.Audit.InsertTool(auditContext, AuditToolRecord{AuditID: auditID, Sequence: index + 1, ToolName: operation.Tool, Status: statusValue, SafeErrorCode: operation.SafeErrorCode, Duration: ended.Sub(operation.StartedAt), StartedAt: operation.StartedAt, CompletedAt: &ended})
+	}
+	_ = runner.Audit.Cleanup(auditContext)
+}
+
+func newAuditRecord(query string, result OrchestrationResult, draft *Draft, inputTokens, outputTokens int, operations []auditOperation, createdAt, completedAt time.Time, runErr error) AuditRecord {
 	if inputTokens == 0 {
 		inputTokens = (len([]byte(query)) + 3) / 4
 	}
@@ -940,15 +1106,12 @@ func (runner *TrendRunner) persistAudit(ctx context.Context, query string, resul
 	} else if runErr != nil {
 		status = string(StreamFailure)
 	}
-	createdAt := startedAt
-	completedAt := time.Now()
-	requestHash := HashRequest([]byte(query))
 	contractVersion := ContractVersionV1
 	if result.AgentResponse.ContractVersion != "" {
 		contractVersion = result.AgentResponse.ContractVersion
 	}
 	record := AuditRecord{
-		RequestHash: requestHash, ContractVersion: contractVersion, ValidationStatus: "valid",
+		RequestHash: HashRequest([]byte(query)), ContractVersion: contractVersion, ValidationStatus: "valid",
 		Status: status, AIAttemptCount: result.AIAttempts, ToolCallCount: len(operations),
 		InputTokenCount: inputTokens, OutputTokenCount: outputTokens, Duration: completedAt.Sub(createdAt),
 		ResponseModes:        append([]ResponseMode(nil), result.AgentResponse.ResponseModes...),
@@ -956,7 +1119,8 @@ func (runner *TrendRunner) persistAudit(ctx context.Context, query string, resul
 		ClassificationStatus: result.ClassificationStatus, ClassificationInputTokenCount: result.ClassificationInput,
 		ClassificationOutputTokenCount: result.ClassificationOutput, ClassificationDuration: result.ClassificationTime,
 		ReplyWarningCount: len(result.ReplyQualityWarnings),
-		CreatedAt:         createdAt, CompletedAt: &completedAt, ExpiresAt: createdAt.Add(AuditRetention),
+		QueryShapeRoute:   normalizeQueryShapeRoute(result.QueryShapeRoute), QueryShapeCorrectionStatus: normalizeQueryShapeCorrectionStatus(result.QueryShapeCorrectionStatus),
+		CreatedAt: createdAt, CompletedAt: &completedAt, ExpiresAt: createdAt.Add(AuditRetention),
 	}
 	if result.Intent.ContractVersion != "" {
 		if data, err := MarshalIntent(result.Intent); err == nil {
@@ -986,32 +1150,26 @@ func (runner *TrendRunner) persistAudit(ctx context.Context, query string, resul
 			record.ToolFailureCount++
 		}
 	}
-	auditID, err := runner.Audit.Insert(auditContext, record)
-	if err != nil {
-		return
-	}
-	for index, operation := range operations {
-		if index >= MaxToolCalls || operation.Tool == "" {
-			break
-		}
-		ended := operation.EndedAt
-		statusValue := string(operation.Status)
-		if ended.IsZero() {
-			// An operation can still be open when the client cancels or the
-			// stream callback fails. PostgreSQL requires a terminal timestamp
-			// for every status except running, so record that interrupted work
-			// as skipped rather than creating an invalid audit row.
-			statusValue = "skipped"
-			ended = completedAt
-		} else if statusValue == "" || statusValue == string(StreamRunning) {
-			statusValue = string(StreamFailed)
-		}
-		_ = runner.Audit.InsertTool(auditContext, AuditToolRecord{AuditID: auditID, Sequence: index + 1, ToolName: operation.Tool, Status: statusValue, SafeErrorCode: operation.SafeErrorCode, Duration: ended.Sub(operation.StartedAt), StartedAt: operation.StartedAt, CompletedAt: &ended})
-	}
-	_ = runner.Audit.Cleanup(auditContext)
+	return record
 }
 
 func stringPointer(value string) *string { return &value }
+
+func queryShapeCorrectionStatusForError(err error) QueryShapeCorrectionStatus {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return QueryShapeCorrectionTimedOut
+	}
+	contractErr, ok := err.(*ContractError)
+	if !ok {
+		return QueryShapeCorrectionFailed
+	}
+	switch contractErr.Code {
+	case ErrorProviderFailure, ErrorConfigurationFailure:
+		return QueryShapeCorrectionFailed
+	default:
+		return QueryShapeCorrectionInvalid
+	}
+}
 
 func resolverFromOptions(options jdserving.FilterOptionsResponse) Resolver {
 	values := map[Dimension][]Candidate{

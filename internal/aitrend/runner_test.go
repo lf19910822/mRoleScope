@@ -3,6 +3,7 @@ package aitrend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -384,6 +385,11 @@ type runnerClassifierProvider struct {
 	tags              []ServiceTag
 	classificationErr error
 	classifyCalls     int
+	queryShapeCalls   int
+	queryShapeErr     error
+	queryShapeErrors  []error
+	queryShapes       []QueryShapeDecision
+	queryShapeFixes   []*QueryShapeCorrection
 	analyzeCalls      int
 	turns             []scriptedToolTurn
 	turnCalls         int
@@ -400,6 +406,27 @@ func (provider *runnerClassifierProvider) ClassifyServiceModes(context.Context, 
 		return ServiceModeClassification{}, 7, 3, provider.classificationErr
 	}
 	return ServiceModeClassification{ContractVersion: ServiceModeContractVersionV1, ServiceTags: append([]ServiceTag(nil), provider.tags...)}, 7, 3, nil
+}
+
+func (provider *runnerClassifierProvider) DecideQueryShape(_ context.Context, _ string, correction *QueryShapeCorrection) (QueryShapeDecision, error) {
+	provider.queryShapeCalls++
+	provider.queryShapeFixes = append(provider.queryShapeFixes, correction)
+	if len(provider.queryShapeErrors) > 0 {
+		err := provider.queryShapeErrors[0]
+		provider.queryShapeErrors = provider.queryShapeErrors[1:]
+		if err != nil {
+			return QueryShapeDecision{}, err
+		}
+	}
+	if provider.queryShapeErr != nil {
+		return QueryShapeDecision{}, provider.queryShapeErr
+	}
+	if len(provider.queryShapes) > 0 {
+		decision := provider.queryShapes[0]
+		provider.queryShapes = provider.queryShapes[1:]
+		return decision, nil
+	}
+	return QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{ID: "ordinary", Kind: QueryShapeOrdinary}}}, nil
 }
 
 func (provider *runnerClassifierProvider) nextTurn() (scriptedToolTurn, error) {
@@ -548,14 +575,681 @@ func TestTrendRunnerRunsClassificationOnceBeforeTrendTools(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if provider.classifyCalls != 1 || provider.turnCalls != 2 {
-		t.Fatalf("provider calls = classify:%d turns:%d", provider.classifyCalls, provider.turnCalls)
+	if provider.classifyCalls != 1 || provider.queryShapeCalls != 1 || provider.turnCalls != 2 {
+		t.Fatalf("provider calls = classify:%d query-shape:%d turns:%d", provider.classifyCalls, provider.queryShapeCalls, provider.turnCalls)
 	}
 	if stats.ToolCalls != 1 || stats.ClassificationStatus != "completed" || stats.ClassificationInput != 7 || stats.ClassificationOutput != 3 || len(stats.ServiceTags) != 1 || stats.ServiceTags[0] != ServiceTagTrend {
 		t.Fatalf("run stats = %#v", stats)
 	}
 	if len(events) < 2 || events[0].Type != StreamEventOperation || events[0].Tool != string(ToolClassifyServiceModes) || events[0].Status != StreamRunning || events[1].Tool != string(ToolClassifyServiceModes) || events[1].Status != StreamCompleted {
 		t.Fatalf("classification events = %#v", events)
+	}
+}
+
+type runnerClassifierWithoutQueryShape struct{}
+
+func (runnerClassifierWithoutQueryShape) AnalyzeIntent(context.Context, string, *ContractError) ([]byte, error) {
+	return []byte(`{"contract_version":"ai-trend-agent-v1","response_modes":["trend"]}`), nil
+}
+
+func (runnerClassifierWithoutQueryShape) ClassifyServiceModes(context.Context, string) (ServiceModeClassification, int, int, error) {
+	return ServiceModeClassification{ContractVersion: ServiceModeContractVersionV1, ServiceTags: []ServiceTag{ServiceTagTrend}}, 0, 0, nil
+}
+
+func (runnerClassifierWithoutQueryShape) PlanTrendTools(context.Context, string, *ContractError, []ToolConversation) (ToolPlanningTurn, error) {
+	return ToolPlanningTurn{}, nil
+}
+
+func (runnerClassifierWithoutQueryShape) FinalizeAgent(context.Context, string, *ContractError, []ToolConversation) (FinalAgentTurn, error) {
+	return FinalAgentTurn{}, nil
+}
+
+func TestTrendRunnerQueryShapeIsRequiredForClassifiedTrendProvider(t *testing.T) {
+	_, err := NewTrendRunner(runnerClassifierWithoutQueryShape{}, runnerOptionsReader{}, runnerSummaryReader{}, nil)
+	contractErr, ok := err.(*ContractError)
+	if !ok || contractErr.Code != ErrorConfigurationFailure {
+		t.Fatalf("err = %#v", err)
+	}
+}
+
+func TestTrendRunnerRequestsQueryShapeBeforeRuleMissAndDeterministicCross(t *testing.T) {
+	ordinaryIntent := Intent{ContractVersion: ContractVersionV1, SubQueries: []SubQuery{{ID: "technology", Dimension: DimensionTechnology, Expressions: []string{"redis"}, Ranking: RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 1}}}, TimeRange: TimeRange{Kind: RangeMonth}, Output: OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine}}
+	ordinaryJSON, err := json.Marshal(ordinaryIntent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("rule miss", func(t *testing.T) {
+		provider := &runnerClassifierProvider{tags: []ServiceTag{ServiceTagTrend}, turns: []scriptedToolTurn{
+			{ToolCalls: []ToolCall{
+				{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"redis","range":"month"}]`)},
+			}},
+			{Intent: ordinaryJSON},
+		}}
+		runner, err := NewTrendRunner(provider, runnerOptionsReader{}, runnerSummaryReader{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background(), "Redis 的岗位数量趋势", func(StreamEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryShapeCalls != 1 {
+			t.Fatalf("query-shape calls = %d", provider.queryShapeCalls)
+		}
+	})
+	t.Run("deterministic cross", func(t *testing.T) {
+		snapshot := crossTestSnapshot()
+		reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{Total: 2}, {Total: 2, Groups: []jdserving.CrossStatisticsGroup{{Value: "backend", Label: "后端", Count: 2}}}}}
+		provider := &runnerClassifierProvider{
+			tags: []ServiceTag{ServiceTagTrend},
+			queryShapes: []QueryShapeDecision{{
+				ContractVersion: QueryShapeContractVersionV1,
+				SubQueries: []QueryShapeSubQuery{{
+					ID: "engine-families", Kind: QueryShapeCross,
+					Filters:           []QueryShapeFilter{{Dimension: DimensionTechnology, UserTerm: "游戏引擎", Role: QueryShapeInclude}},
+					GroupBy:           &QueryShapeGrouping{Dimension: DimensionJobFamily, UserTerm: "哪些岗位族"},
+					Statistic:         QueryShapeCurrentEffectiveJobs,
+					Order:             OrderDescending,
+					Limit:             8,
+					IndependentCurves: true,
+				}},
+			}},
+		}
+		runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background(), "游戏引擎相关岗位中哪些岗位族最多？", func(StreamEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryShapeCalls != 1 {
+			t.Fatalf("query-shape calls = %d", provider.queryShapeCalls)
+		}
+	})
+}
+
+func TestTrendRunnerUsesValidatedAIQueryShapeForRuleMissedCrossStatistics(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{
+		Total: 7,
+		Groups: []jdserving.CrossStatisticsGroup{
+			{Value: "python", Label: "Python", Count: 5},
+			{Value: "go", Label: "Go", Count: 2},
+		},
+	}}}
+	provider := &runnerClassifierProvider{
+		tags: []ServiceTag{ServiceTagTrend},
+		queryShapes: []QueryShapeDecision{{
+			ContractVersion: QueryShapeContractVersionV1,
+			SubQueries: []QueryShapeSubQuery{{
+				ID: "backend-technologies", Kind: QueryShapeCross,
+				Filters:           []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "后台", Role: QueryShapeInclude}},
+				GroupBy:           &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: "技术栈有什么常见项"},
+				Statistic:         QueryShapeCurrentEffectiveJobs,
+				Order:             OrderDescending,
+				Limit:             8,
+				IndependentCurves: true,
+			}},
+		}},
+	}
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []StreamEvent
+	if err := runner.Run(context.Background(), "后台岗位的技术栈有什么常见项？", func(event StreamEvent) error {
+		events = append(events, event)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if provider.queryShapeCalls != 1 || provider.turnCalls != 0 {
+		t.Fatalf("query-shape=%d ordinary planner turns=%d", provider.queryShapeCalls, provider.turnCalls)
+	}
+	if len(reader.queries) != 1 || reader.queries[0].GroupBy != jdserving.TrendDimension(DimensionTechnology) || len(reader.queries[0].Conditions) != 1 || reader.queries[0].Conditions[0].Dimension != jdserving.TrendDimension(DimensionJobFamily) || len(reader.queries[0].Conditions[0].Values) != 1 || reader.queries[0].Conditions[0].Values[0] != "backend" {
+		t.Fatalf("query-shape did not produce the scoped application query: %#v", reader.queries)
+	}
+	var reply strings.Builder
+	var draft *Draft
+	for _, event := range events {
+		if event.Type == StreamEventAssistant {
+			reply.WriteString(event.Delta)
+		}
+		if event.Type == StreamEventDraft && event.Draft != nil {
+			draft = event.Draft
+		}
+		if event.Type == StreamEventOperation && event.Tool == string(ToolRankTrendValues) {
+			t.Fatalf("rule-missed scoped request fell back to global ranking: %#v", events)
+		}
+	}
+	if !strings.Contains(reply.String(), "当前有效岗位中") || !strings.Contains(reply.String(), "不表示交集或并集") {
+		t.Fatalf("cross delivery does not distinguish current statistics and independent curves: %q", reply.String())
+	}
+	technologyCurves := 0
+	if draft != nil {
+		for _, curve := range draft.Curves {
+			if curve.Condition.Dimension == DimensionTechnology {
+				technologyCurves++
+			}
+		}
+	}
+	if draft == nil || draft.Status != DraftComplete || len(draft.Curves) > MaxCurves || technologyCurves != 2 {
+		t.Fatalf("independent technology draft = %#v", draft)
+	}
+}
+
+func TestTrendRunnerEndToEndQueryShapeCrossAndOrdinaryRequests(t *testing.T) {
+	crossDecision := func(groupTerm string) QueryShapeDecision {
+		return QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{
+			ID:                "backend-technologies",
+			Kind:              QueryShapeCross,
+			Filters:           []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "后台", Role: QueryShapeInclude}},
+			GroupBy:           &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: groupTerm},
+			Statistic:         QueryShapeCurrentEffectiveJobs,
+			Order:             OrderDescending,
+			Limit:             8,
+			IndependentCurves: true,
+		}}}
+	}
+
+	for _, test := range []struct {
+		name      string
+		query     string
+		groupTerm string
+	}{
+		{name: "mainly used", query: "后台岗位主要用了哪些技术？", groupTerm: "主要用了哪些技术"},
+		{name: "commonly used", query: "后台岗位常用什么技术？", groupTerm: "常用什么技术"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			snapshot := crossTestSnapshot()
+			reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{
+				Total: 7,
+				Groups: []jdserving.CrossStatisticsGroup{
+					{Value: "python", Label: "Python", Count: 5},
+					{Value: "go", Label: "Go", Count: 2},
+				},
+			}}}
+			provider := &runnerClassifierProvider{
+				tags:        []ServiceTag{ServiceTagTrend},
+				queryShapes: []QueryShapeDecision{crossDecision(test.groupTerm)},
+			}
+			runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var reply strings.Builder
+			var draft *Draft
+			var events []StreamEvent
+			if err := runner.Run(context.Background(), test.query, func(event StreamEvent) error {
+				events = append(events, event)
+				if event.Type == StreamEventAssistant {
+					reply.WriteString(event.Delta)
+				}
+				if event.Type == StreamEventDraft {
+					draft = event.Draft
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if provider.queryShapeCalls != 1 || provider.turnCalls != 0 {
+				t.Fatalf("calls = query-shape:%d ordinary-planner:%d", provider.queryShapeCalls, provider.turnCalls)
+			}
+			if len(reader.queries) != 1 || reader.queries[0].GroupBy != jdserving.TrendDimension(DimensionTechnology) || len(reader.queries[0].Conditions) != 1 || reader.queries[0].Conditions[0].Dimension != jdserving.TrendDimension(DimensionJobFamily) || len(reader.queries[0].Conditions[0].Values) != 1 || reader.queries[0].Conditions[0].Values[0] != "backend" {
+				t.Fatalf("scoped current-statistics query = %#v", reader.queries)
+			}
+			if !strings.Contains(reply.String(), "当前有效岗位中") || !strings.Contains(reply.String(), "不表示交集或并集") {
+				t.Fatalf("cross delivery must distinguish current statistics and independent curves: %q", reply.String())
+			}
+			if draft == nil || draft.Status != DraftComplete || len(draft.Curves) == 0 {
+				t.Fatalf("pending editable draft = %#v", draft)
+			}
+			technologyCurves := 0
+			for _, curve := range draft.Curves {
+				if !curve.Selected {
+					t.Fatalf("pending draft curve was not selectable: %#v", curve)
+				}
+				if curve.Condition.Dimension == DimensionTechnology {
+					technologyCurves++
+				}
+			}
+			if technologyCurves == 0 || technologyCurves > 8 || len(draft.Curves) > MaxCurves {
+				t.Fatalf("independent technology curves = %#v", draft.Curves)
+			}
+			for _, event := range events {
+				if event.Type == StreamEventOperation && event.Tool == string(ToolRankTrendValues) {
+					t.Fatalf("scoped cross route fell back to global ranking: %#v", events)
+				}
+			}
+		})
+	}
+
+	t.Run("ordinary c plus plus trend", func(t *testing.T) {
+		options := crossTestSnapshot().options
+		options.TechnologyKeywords = append(options.TechnologyKeywords, jdserving.TechnologyKeywordFilterOption{
+			Category: jdserving.FilterOption{Value: "programming-languages", Label: "编程语言"},
+			Value:    "cpp",
+			Label:    "C++",
+		})
+		intent := Intent{
+			ContractVersion: ContractVersionV1,
+			SubQueries: []SubQuery{{
+				ID:          "cpp",
+				Dimension:   DimensionTechnology,
+				Expressions: []string{"cpp"},
+				Ranking:     RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 1},
+			}},
+			TimeRange: TimeRange{Kind: RangeMonth},
+			Output:    OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine},
+		}
+		intentJSON, err := json.Marshal(intent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider := &runnerClassifierProvider{
+			tags: []ServiceTag{ServiceTagTrend},
+			turns: []scriptedToolTurn{
+				{
+					ToolCalls: []ToolCall{{
+						ID:     "summary",
+						Name:   ToolBatchTrendSummary,
+						Params: []byte(`[{"dimension":"technology","value":"cpp","range":"month"}]`),
+					}},
+				},
+				{Intent: intentJSON},
+			},
+		}
+		runner, err := NewTrendRunner(provider, runnerOptionsReader{options: options}, languageSummaryReader{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var draft *Draft
+		var events []StreamEvent
+		if err := runner.Run(context.Background(), "C++ 的岗位数量趋势", func(event StreamEvent) error {
+			events = append(events, event)
+			if event.Type == StreamEventDraft {
+				draft = event.Draft
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryShapeCalls != 1 || provider.turnCalls != 2 {
+			t.Fatalf("ordinary calls = query-shape:%d planner:%d", provider.queryShapeCalls, provider.turnCalls)
+		}
+		if draft == nil || len(draft.Curves) != 1 || draft.Curves[0].Condition.Dimension != DimensionTechnology || draft.Curves[0].Condition.Value != "cpp" {
+			t.Fatalf("ordinary C++ draft = %#v", draft)
+		}
+		for _, event := range events {
+			if event.Type == StreamEventOperation && event.Tool == string(ToolCrossStatistics) {
+				t.Fatalf("ordinary trend invoked cross statistics: %#v", events)
+			}
+		}
+	})
+}
+
+func TestTrendRunnerControlledDebugQueryShapeAcceptance(t *testing.T) {
+	backendTechnologyDecision := func(groupTerm string) QueryShapeDecision {
+		return QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{
+			ID:                "backend-technologies",
+			Kind:              QueryShapeCross,
+			Filters:           []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "后台", Role: QueryShapeInclude}},
+			GroupBy:           &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: groupTerm},
+			Statistic:         QueryShapeCurrentEffectiveJobs,
+			Order:             OrderDescending,
+			Limit:             8,
+			IndependentCurves: true,
+		}}}
+	}
+	assertBoundedQueryShapeTrace := func(t *testing.T, events []DebugTraceEvent, route QueryShapeRoute, correction QueryShapeCorrectionStatus, count int) {
+		t.Helper()
+		var shapeEvents []DebugTraceEvent
+		for _, event := range events {
+			if event.Type == DebugEventQueryShape {
+				shapeEvents = append(shapeEvents, event)
+			}
+		}
+		if len(shapeEvents) != count {
+			t.Fatalf("query-shape debug events = %#v", shapeEvents)
+		}
+		terminal := shapeEvents[len(shapeEvents)-1]
+		if terminal.Operation != "terminal" || terminal.QueryShapeRoute != route || terminal.QueryShapeCorrectionStatus != correction {
+			t.Fatalf("query-shape debug terminal = %#v", terminal)
+		}
+		for _, event := range shapeEvents {
+			data, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, forbidden := range []string{"后台", "主要用了哪些技术", "常用什么技术", "prompt", "evidence", "sql", `"backend"`} {
+				if strings.Contains(strings.ToLower(string(data)), strings.ToLower(forbidden)) {
+					t.Fatalf("query-shape debug event leaked %q: %s", forbidden, data)
+				}
+			}
+		}
+	}
+	containsOperation := func(events []StreamEvent, tool ToolName) bool {
+		for _, event := range events {
+			if event.Type == StreamEventOperation && event.Tool == string(tool) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, test := range []struct {
+		name      string
+		query     string
+		groupTerm string
+	}{
+		{name: "mainly used", query: "后台岗位主要用了哪些技术？", groupTerm: "主要用了哪些技术"},
+		{name: "commonly used", query: "后台岗位常用什么技术？", groupTerm: "常用什么技术"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			snapshot := crossTestSnapshot()
+			reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{
+				Total:  2,
+				Groups: []jdserving.CrossStatisticsGroup{{Value: "python", Label: "Python", Count: 2}},
+			}}}
+			provider := &runnerClassifierProvider{tags: []ServiceTag{ServiceTagTrend}, queryShapes: []QueryShapeDecision{backendTechnologyDecision(test.groupTerm)}}
+			runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			collector := &debugEventCollector{}
+			var stream []StreamEvent
+			if err := runner.RunDebug(context.Background(), test.query, func(event StreamEvent) error {
+				stream = append(stream, event)
+				return nil
+			}, collector); err != nil {
+				t.Fatal(err)
+			}
+			if provider.queryShapeCalls != 1 || provider.turnCalls != 0 || len(reader.queries) != 1 || containsOperation(stream, ToolRankTrendValues) {
+				t.Fatalf("controlled cross run used a model ranking: query-shape:%d planner:%d statistics:%#v stream:%#v", provider.queryShapeCalls, provider.turnCalls, reader.queries, stream)
+			}
+			assertBoundedQueryShapeTrace(t, collector.events, QueryShapeRouteAICross, QueryShapeCorrectionNotNeeded, 3)
+		})
+	}
+
+	t.Run("ordinary C++", func(t *testing.T) {
+		options := crossTestSnapshot().options
+		options.TechnologyKeywords = append(options.TechnologyKeywords, jdserving.TechnologyKeywordFilterOption{
+			Category: jdserving.FilterOption{Value: "programming-languages", Label: "编程语言"}, Value: "cpp", Label: "C++",
+		})
+		intent := Intent{ContractVersion: ContractVersionV1, SubQueries: []SubQuery{{
+			ID: "cpp", Dimension: DimensionTechnology, Expressions: []string{"cpp"},
+			Ranking: RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 1},
+		}}, TimeRange: TimeRange{Kind: RangeMonth}, Output: OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine}}
+		intentJSON, err := json.Marshal(intent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider := &runnerClassifierProvider{tags: []ServiceTag{ServiceTagTrend}, turns: []scriptedToolTurn{
+			{
+				ToolCalls: []ToolCall{{
+					ID:     "summary",
+					Name:   ToolBatchTrendSummary,
+					Params: []byte(`[{"dimension":"technology","value":"cpp","range":"month"}]`),
+				}},
+			},
+			{Intent: intentJSON},
+		}}
+		runner, err := NewTrendRunner(provider, runnerOptionsReader{options: options}, languageSummaryReader{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collector := &debugEventCollector{}
+		var stream []StreamEvent
+		if err := runner.RunDebug(context.Background(), "C++ 的岗位数量趋势", func(event StreamEvent) error {
+			stream = append(stream, event)
+			return nil
+		}, collector); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryShapeCalls != 1 || provider.turnCalls != 2 || containsOperation(stream, ToolCrossStatistics) {
+			t.Fatalf("controlled ordinary run entered cross route: query-shape:%d planner:%d stream:%#v", provider.queryShapeCalls, provider.turnCalls, stream)
+		}
+		assertBoundedQueryShapeTrace(t, collector.events, QueryShapeRouteOrdinary, QueryShapeCorrectionNotNeeded, 3)
+	})
+
+	t.Run("correction timeout falls back once", func(t *testing.T) {
+		snapshot := crossTestSnapshot()
+		reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{
+			Total:  2,
+			Groups: []jdserving.CrossStatisticsGroup{{Value: "python", Label: "Python", Count: 2}},
+		}}}
+		ordinary := QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{ID: "ordinary", Kind: QueryShapeOrdinary}}}
+		provider := &runnerClassifierProvider{
+			tags:             []ServiceTag{ServiceTagTrend},
+			queryShapes:      []QueryShapeDecision{ordinary},
+			queryShapeErrors: []error{nil, context.DeadlineExceeded},
+		}
+		runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collector := &debugEventCollector{}
+		var stream []StreamEvent
+		if err := runner.RunDebug(context.Background(), "后台岗位主要用了哪些技术？", func(event StreamEvent) error {
+			stream = append(stream, event)
+			return nil
+		}, collector); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryShapeCalls != 2 || provider.turnCalls != 0 || len(reader.queries) != 1 || containsOperation(stream, ToolRankTrendValues) {
+			t.Fatalf("timeout did not use exactly-once scoped fallback: query-shape:%d planner:%d statistics:%#v stream:%#v", provider.queryShapeCalls, provider.turnCalls, reader.queries, stream)
+		}
+		assertBoundedQueryShapeTrace(t, collector.events, QueryShapeRouteApplicationFallback, QueryShapeCorrectionTimedOut, 5)
+	})
+}
+
+func TestTrendRunnerRechecksHighConfidenceQueryShapeOnceThenFallsBack(t *testing.T) {
+	ordinary := QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{ID: "ordinary", Kind: QueryShapeOrdinary}}}
+	invalid := QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1}
+	cross := QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{
+		ID: "backend-technologies", Kind: QueryShapeCross,
+		Filters:           []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "后台", Role: QueryShapeInclude}},
+		GroupBy:           &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: "主要用了哪些技术"},
+		Statistic:         QueryShapeCurrentEffectiveJobs,
+		Order:             OrderDescending,
+		Limit:             8,
+		IndependentCurves: true,
+	}}}
+	for _, test := range []struct {
+		name       string
+		shapes     []QueryShapeDecision
+		errors     []error
+		route      QueryShapeRoute
+		correction QueryShapeCorrectionStatus
+	}{
+		{name: "rechecked cross", shapes: []QueryShapeDecision{ordinary, cross}, route: QueryShapeRouteRecheckedAICross, correction: QueryShapeCorrectionAccepted},
+		{name: "second ordinary", shapes: []QueryShapeDecision{ordinary, ordinary}, route: QueryShapeRouteApplicationFallback, correction: QueryShapeCorrectionRejected},
+		{name: "second invalid", shapes: []QueryShapeDecision{ordinary, invalid}, route: QueryShapeRouteApplicationFallback, correction: QueryShapeCorrectionInvalid},
+		{name: "second provider failure", shapes: []QueryShapeDecision{ordinary}, errors: []error{nil, errors.New("provider unavailable")}, route: QueryShapeRouteApplicationFallback, correction: QueryShapeCorrectionFailed},
+		{name: "second timeout", shapes: []QueryShapeDecision{ordinary}, errors: []error{nil, context.DeadlineExceeded}, route: QueryShapeRouteApplicationFallback, correction: QueryShapeCorrectionTimedOut},
+		{name: "initial invalid", shapes: []QueryShapeDecision{invalid, ordinary}, route: QueryShapeRouteApplicationFallback, correction: QueryShapeCorrectionRejected},
+		{name: "initial provider failure", shapes: []QueryShapeDecision{ordinary}, errors: []error{errors.New("provider unavailable"), nil}, route: QueryShapeRouteApplicationFallback, correction: QueryShapeCorrectionRejected},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			snapshot := crossTestSnapshot()
+			reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{
+				Total: 7,
+				Groups: []jdserving.CrossStatisticsGroup{
+					{Value: "python", Label: "Python", Count: 5},
+					{Value: "go", Label: "Go", Count: 2},
+				},
+			}}}
+			provider := &runnerClassifierProvider{tags: []ServiceTag{ServiceTagTrend}, queryShapes: test.shapes, queryShapeErrors: test.errors}
+			runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var events []StreamEvent
+			var stats TrendRunStats
+			runner.StatsSink = func(value TrendRunStats) { stats = value }
+			if err := runner.Run(context.Background(), "后台岗位主要用了哪些技术？", func(event StreamEvent) error {
+				events = append(events, event)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if provider.queryShapeCalls != 2 || provider.turnCalls != 0 {
+				t.Fatalf("query-shape=%d ordinary planner turns=%d", provider.queryShapeCalls, provider.turnCalls)
+			}
+			if stats.QueryShapeRoute != test.route || stats.QueryShapeCorrectionStatus != test.correction {
+				t.Fatalf("query-shape terminal outcome = %#v", stats)
+			}
+			if len(provider.queryShapeFixes) != 2 || provider.queryShapeFixes[0] != nil || provider.queryShapeFixes[1] == nil {
+				t.Fatalf("query-shape corrections = %#v", provider.queryShapeFixes)
+			}
+			fragments := make(map[string]QueryShapeEvidenceRole)
+			for _, evidence := range provider.queryShapeFixes[1].Evidence {
+				fragments[evidence.UserTerm] = evidence.Role
+			}
+			if fragments["后台"] != QueryShapeEvidenceFilter || fragments["主要用了哪些技术"] != QueryShapeEvidenceGroup {
+				t.Fatalf("correction evidence = %#v", provider.queryShapeFixes[1])
+			}
+			if len(reader.queries) != 1 || reader.queries[0].GroupBy != jdserving.TrendDimension(DimensionTechnology) {
+				t.Fatalf("fallback did not run scoped statistics: %#v", reader.queries)
+			}
+			for _, event := range events {
+				if event.Type == StreamEventOperation && event.Tool == string(ToolRankTrendValues) {
+					t.Fatalf("fallback used a global ranking: %#v", events)
+				}
+			}
+		})
+	}
+}
+
+func TestTrendRunnerDebugRecordsBoundedQueryShapeRouteWithoutToolOperation(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{
+		Total:  2,
+		Groups: []jdserving.CrossStatisticsGroup{{Value: "python", Label: "Python", Count: 2}},
+	}}}
+	ordinary := QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{ID: "ordinary", Kind: QueryShapeOrdinary}}}
+	provider := &runnerClassifierProvider{tags: []ServiceTag{ServiceTagTrend}, queryShapes: []QueryShapeDecision{ordinary}, queryShapeErrors: []error{nil, context.DeadlineExceeded}}
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := &debugEventCollector{}
+	runner.Debug = collector
+	var events []StreamEvent
+	if err := runner.Run(context.Background(), "后台岗位主要用了哪些技术？", func(event StreamEvent) error {
+		events = append(events, event)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var shapeEvents []DebugTraceEvent
+	for _, event := range collector.events {
+		if event.Type == DebugEventQueryShape {
+			shapeEvents = append(shapeEvents, event)
+		}
+	}
+	if len(shapeEvents) != 5 || shapeEvents[0].Operation != "initial" || shapeEvents[0].Status != "requested" || shapeEvents[1].Operation != "validation" || shapeEvents[1].Status != "completed" || shapeEvents[2].Operation != "correction" || shapeEvents[2].Status != "requested" || shapeEvents[3].Operation != "validation" || shapeEvents[3].Status != "failed" || shapeEvents[4].Operation != "terminal" || shapeEvents[4].QueryShapeRoute != QueryShapeRouteApplicationFallback || shapeEvents[4].QueryShapeCorrectionStatus != QueryShapeCorrectionTimedOut {
+		t.Fatalf("query-shape debug trace = %#v", shapeEvents)
+	}
+	for _, event := range events {
+		if event.Type == StreamEventOperation && (event.Tool == "decide_query_shape" || event.Tool == "query_shape") {
+			t.Fatalf("query shape leaked into user-visible tool operations: %#v", events)
+		}
+	}
+	forbidden := []string{"后台", "主要用了哪些技术", `"backend"`, "SQL", "prompt", "evidence"}
+	for _, event := range shapeEvents {
+		data, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range forbidden {
+			if strings.Contains(string(data), value) {
+				t.Fatalf("query-shape debug event leaked %q: %s", value, data)
+			}
+		}
+	}
+}
+
+func TestTrendRunnerKeepsAIQueryShapeSubQueriesIsolated(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{
+		{Total: 4, Groups: []jdserving.CrossStatisticsGroup{{Value: "python", Label: "Python", Count: 4}}},
+		{Total: 3, Groups: []jdserving.CrossStatisticsGroup{{Value: "go", Label: "Go", Count: 3}}},
+	}}
+	provider := &runnerClassifierProvider{
+		tags: []ServiceTag{ServiceTagTrend},
+		queryShapes: []QueryShapeDecision{{
+			ContractVersion: QueryShapeContractVersionV1,
+			SubQueries: []QueryShapeSubQuery{
+				{
+					ID: "backend-without-java", Kind: QueryShapeCross,
+					Filters: []QueryShapeFilter{
+						{Dimension: DimensionJobFamily, UserTerm: "后台", Role: QueryShapeInclude},
+						{Dimension: DimensionTechnology, UserTerm: "Java", Role: QueryShapeExclude},
+					},
+					GroupBy:           &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: "技术排名"},
+					Statistic:         QueryShapeCurrentEffectiveJobs,
+					Order:             OrderDescending,
+					Limit:             3,
+					IndependentCurves: true,
+				},
+				{
+					ID: "frontend", Kind: QueryShapeCross,
+					Filters:           []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "前端", Role: QueryShapeInclude}},
+					GroupBy:           &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: "技术排名"},
+					Statistic:         QueryShapeCurrentEffectiveJobs,
+					Order:             OrderDescending,
+					Limit:             5,
+					IndependentCurves: true,
+				},
+			},
+		}},
+	}
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(context.Background(), "后台岗位排除 Java 后技术排名前3有哪些？前端岗位技术排名前5有哪些？", func(StreamEvent) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if provider.turnCalls != 0 || len(reader.queries) != 2 {
+		t.Fatalf("planner turns=%d statistics=%#v", provider.turnCalls, reader.queries)
+	}
+	first, second := reader.queries[0], reader.queries[1]
+	if first.GroupBy != jdserving.TrendDimension(DimensionTechnology) || len(first.Conditions) != 1 || first.Conditions[0].Dimension != jdserving.TrendDimension(DimensionJobFamily) || first.Conditions[0].Values[0] != "backend" || len(first.Exclusions) != 1 || first.Exclusions[0].Dimension != jdserving.TrendDimension(DimensionTechnology) || first.Exclusions[0].Values[0] != "java" {
+		t.Fatalf("first sub-query leaked or changed scope: %#v", first)
+	}
+	if second.GroupBy != jdserving.TrendDimension(DimensionTechnology) || len(second.Conditions) != 1 || second.Conditions[0].Dimension != jdserving.TrendDimension(DimensionJobFamily) || second.Conditions[0].Values[0] != "frontend" || len(second.Exclusions) != 0 {
+		t.Fatalf("second sub-query leaked or changed scope: %#v", second)
+	}
+}
+
+func TestTrendRunnerDoesNotBroadenUnresolvedAIQueryShape(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &fakeCrossBatchReader{}
+	provider := &runnerClassifierProvider{
+		tags: []ServiceTag{ServiceTagTrend},
+		queryShapes: []QueryShapeDecision{{
+			ContractVersion: QueryShapeContractVersionV1,
+			SubQueries: []QueryShapeSubQuery{{
+				ID: "unknown-family", Kind: QueryShapeCross,
+				Filters:           []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "量子", Role: QueryShapeInclude}},
+				GroupBy:           &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: "哪些技术"},
+				Statistic:         QueryShapeCurrentEffectiveJobs,
+				Order:             OrderDescending,
+				Limit:             8,
+				IndependentCurves: true,
+			}},
+		}},
+	}
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runner.Run(context.Background(), "量子岗位哪些技术最多？", func(StreamEvent) error { return nil })
+	if err == nil || provider.turnCalls != 0 || len(reader.queries) != 0 {
+		t.Fatalf("unresolved query shape broadened or reached a reader: err=%v planner=%d queries=%#v", err, provider.turnCalls, reader.queries)
 	}
 }
 

@@ -45,7 +45,7 @@ func TestEvaluationSnapshotValidatesBenchmarkFormalIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases, err := LoadFile(filepath.Join("..", "..", "..", "Docs", "开发指导", "AI评测", "benchmarks", "AI趋势智能体Benchmark-v1.md"))
+	cases, err := LoadFile(filepath.Join("..", "..", "..", "Docs", "开发指导", "AI评测", "benchmarks", "v1", "AI趋势智能体Benchmark-v1.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
