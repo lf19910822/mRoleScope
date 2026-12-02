@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -385,14 +386,32 @@ type runnerClassifierProvider struct {
 	tags              []ServiceTag
 	classificationErr error
 	classifyCalls     int
-	queryShapeCalls   int
-	queryShapeErr     error
-	queryShapeErrors  []error
-	queryShapes       []QueryShapeDecision
-	queryShapeFixes   []*QueryShapeCorrection
-	analyzeCalls      int
-	turns             []scriptedToolTurn
-	turnCalls         int
+	queryRouteCalls   int
+	crossScopeCalls   int
+	queryShapeStages  []string
+	queryRoutes       []QueryRouteDecision
+	crossScopes       []CrossScopeProposal
+	crossScopeErr     error
+	crossScopeErrors  []error
+	routeUsage        tokenUsage
+	scopeUsage        tokenUsage
+	pendingScope      *CrossScopeProposal
+
+	// queryShape* remains a fixture adapter for the pre-split scenarios. It
+	// is converted to the new route/scope seam before reaching the Runner.
+	queryShapeCalls  int
+	queryShapeErr    error
+	queryShapeErrors []error
+	queryShapes      []QueryShapeDecision
+	queryShapeFixes  []*QueryShapeCorrection
+	analyzeCalls     int
+	turns            []scriptedToolTurn
+	turnCalls        int
+}
+
+type tokenUsage struct {
+	input  int
+	output int
 }
 
 func (provider *runnerClassifierProvider) AnalyzeIntent(context.Context, string, *ContractError) ([]byte, error) {
@@ -408,25 +427,82 @@ func (provider *runnerClassifierProvider) ClassifyServiceModes(context.Context, 
 	return ServiceModeClassification{ContractVersion: ServiceModeContractVersionV1, ServiceTags: append([]ServiceTag(nil), provider.tags...)}, 7, 3, nil
 }
 
-func (provider *runnerClassifierProvider) DecideQueryShape(_ context.Context, _ string, correction *QueryShapeCorrection) (QueryShapeDecision, error) {
+func (provider *runnerClassifierProvider) DecideQueryRoute(_ context.Context, query string, correction *QueryShapeCorrection) (QueryRouteDecision, error) {
+	provider.queryRouteCalls++
 	provider.queryShapeCalls++
+	provider.queryShapeStages = append(provider.queryShapeStages, "route")
 	provider.queryShapeFixes = append(provider.queryShapeFixes, correction)
 	if len(provider.queryShapeErrors) > 0 {
 		err := provider.queryShapeErrors[0]
 		provider.queryShapeErrors = provider.queryShapeErrors[1:]
 		if err != nil {
-			return QueryShapeDecision{}, err
+			return QueryRouteDecision{}, err
 		}
 	}
 	if provider.queryShapeErr != nil {
-		return QueryShapeDecision{}, provider.queryShapeErr
+		return QueryRouteDecision{}, provider.queryShapeErr
+	}
+	if len(provider.queryRoutes) > 0 {
+		decision := provider.queryRoutes[0]
+		provider.queryRoutes = provider.queryRoutes[1:]
+		return decision, nil
 	}
 	if len(provider.queryShapes) > 0 {
 		decision := provider.queryShapes[0]
 		provider.queryShapes = provider.queryShapes[1:]
-		return decision, nil
+		if err := ValidateQueryShapeDecision(decision, query); err != nil {
+			return QueryRouteDecision{}, err
+		}
+		if !queryShapeRequestsCross(decision) {
+			return QueryRouteDecision{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteOrdinary}, nil
+		}
+		proposal := CrossScopeProposal{ContractVersion: CrossScopeContractVersionV1, SubQueries: make([]CrossScopeSubQuery, 0, len(decision.SubQueries))}
+		for _, subQuery := range decision.SubQueries {
+			if subQuery.Kind != QueryShapeCross {
+				continue
+			}
+			proposal.SubQueries = append(proposal.SubQueries, CrossScopeSubQuery{Filters: subQuery.Filters, GroupBy: subQuery.GroupBy})
+		}
+		provider.pendingScope = &proposal
+		return QueryRouteDecision{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteCross}, nil
 	}
-	return QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{ID: "ordinary", Kind: QueryShapeOrdinary}}}, nil
+	return QueryRouteDecision{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteOrdinary}, nil
+}
+
+func (provider *runnerClassifierProvider) DecideQueryRouteUsage(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryRouteDecision, int, int, error) {
+	decision, err := provider.DecideQueryRoute(ctx, query, correction)
+	return decision, provider.routeUsage.input, provider.routeUsage.output, err
+}
+
+func (provider *runnerClassifierProvider) DecideCrossScope(_ context.Context, _ string) (CrossScopeProposal, error) {
+	provider.crossScopeCalls++
+	provider.queryShapeStages = append(provider.queryShapeStages, "scope")
+	if len(provider.crossScopeErrors) > 0 {
+		err := provider.crossScopeErrors[0]
+		provider.crossScopeErrors = provider.crossScopeErrors[1:]
+		if err != nil {
+			return CrossScopeProposal{}, err
+		}
+	}
+	if provider.crossScopeErr != nil {
+		return CrossScopeProposal{}, provider.crossScopeErr
+	}
+	if len(provider.crossScopes) > 0 {
+		proposal := provider.crossScopes[0]
+		provider.crossScopes = provider.crossScopes[1:]
+		return proposal, nil
+	}
+	if provider.pendingScope != nil {
+		proposal := *provider.pendingScope
+		provider.pendingScope = nil
+		return proposal, nil
+	}
+	return CrossScopeProposal{}, fmt.Errorf("classifier provider has no cross scope")
+}
+
+func (provider *runnerClassifierProvider) DecideCrossScopeUsage(ctx context.Context, query string) (CrossScopeProposal, int, int, error) {
+	proposal, err := provider.DecideCrossScope(ctx, query)
+	return proposal, provider.scopeUsage.input, provider.scopeUsage.output, err
 }
 
 type runnerQueryShapeUsageProvider struct {
@@ -435,9 +511,14 @@ type runnerQueryShapeUsageProvider struct {
 	outputTokens int
 }
 
-func (provider *runnerQueryShapeUsageProvider) DecideQueryShapeUsage(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryShapeDecision, int, int, error) {
-	decision, err := provider.runnerClassifierProvider.DecideQueryShape(ctx, query, correction)
+func (provider *runnerQueryShapeUsageProvider) DecideQueryRouteUsage(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryRouteDecision, int, int, error) {
+	decision, err := provider.runnerClassifierProvider.DecideQueryRoute(ctx, query, correction)
 	return decision, provider.inputTokens, provider.outputTokens, err
+}
+
+func (provider *runnerQueryShapeUsageProvider) DecideCrossScopeUsage(ctx context.Context, query string) (CrossScopeProposal, int, int, error) {
+	proposal, err := provider.runnerClassifierProvider.DecideCrossScope(ctx, query)
+	return proposal, provider.inputTokens, provider.outputTokens, err
 }
 
 func (provider *runnerClassifierProvider) nextTurn() (scriptedToolTurn, error) {
@@ -621,6 +702,216 @@ func TestTrendRunnerQueryShapeIsRequiredForClassifiedTrendProvider(t *testing.T)
 	if !ok || contractErr.Code != ErrorConfigurationFailure {
 		t.Fatalf("err = %#v", err)
 	}
+}
+
+func TestTrendRunnerQueryRouteAndCrossScopeProviderSeam(t *testing.T) {
+	t.Run("ordinary route never requests scope", func(t *testing.T) {
+		intent := Intent{ContractVersion: ContractVersionV1, SubQueries: []SubQuery{{
+			ID: "cpp", Dimension: DimensionTechnology, Expressions: []string{"cpp"},
+			Ranking: RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 1},
+		}}, TimeRange: TimeRange{Kind: RangeMonth}, Output: OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine}}
+		intentJSON, err := json.Marshal(intent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider := &runnerClassifierProvider{
+			tags:        []ServiceTag{ServiceTagTrend},
+			queryRoutes: []QueryRouteDecision{{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteOrdinary}},
+			routeUsage:  tokenUsage{input: 11, output: 5},
+			turns: []scriptedToolTurn{
+				{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"cpp","range":"month"}]`)}}},
+				{Intent: intentJSON},
+			},
+		}
+		var stats TrendRunStats
+		runner, err := NewTrendRunner(provider, runnerOptionsReader{}, runnerSummaryReader{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.StatsSink = func(value TrendRunStats) { stats = value }
+		if err := runner.Run(context.Background(), "C++ 的岗位数量趋势", func(StreamEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryRouteCalls != 1 || provider.crossScopeCalls != 0 || !slices.Equal(provider.queryShapeStages, []string{"route"}) {
+			t.Fatalf("query-shape provider stages = %#v route=%d scope=%d", provider.queryShapeStages, provider.queryRouteCalls, provider.crossScopeCalls)
+		}
+		if stats.InputTokens != 18 || stats.OutputTokens != 8 {
+			t.Fatalf("route token accounting = %d/%d", stats.InputTokens, stats.OutputTokens)
+		}
+	})
+
+	t.Run("cross route selects scope after route and retains both usages", func(t *testing.T) {
+		snapshot := crossTestSnapshot()
+		reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{
+			Total:  2,
+			Groups: []jdserving.CrossStatisticsGroup{{Value: "python", Label: "Python", Count: 2}},
+		}}}
+		provider := &runnerClassifierProvider{
+			tags:        []ServiceTag{ServiceTagTrend},
+			queryRoutes: []QueryRouteDecision{{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteCross}},
+			crossScopes: []CrossScopeProposal{{
+				ContractVersion: CrossScopeContractVersionV1,
+				SubQueries: []CrossScopeSubQuery{{
+					Filters: []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "后台", Role: QueryShapeInclude}},
+					GroupBy: &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: "主要用了哪些技术"},
+				}},
+			}},
+			routeUsage: tokenUsage{input: 11, output: 5},
+			scopeUsage: tokenUsage{input: 13, output: 7},
+		}
+		var stats TrendRunStats
+		runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.StatsSink = func(value TrendRunStats) { stats = value }
+		if err := runner.Run(context.Background(), "后台岗位主要用了哪些技术？", func(StreamEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryRouteCalls != 1 || provider.crossScopeCalls != 1 || !slices.Equal(provider.queryShapeStages, []string{"route", "scope"}) {
+			t.Fatalf("query-shape provider stages = %#v route=%d scope=%d", provider.queryShapeStages, provider.queryRouteCalls, provider.crossScopeCalls)
+		}
+		if stats.InputTokens != 31 || stats.OutputTokens != 15 {
+			t.Fatalf("route/scope token accounting = %d/%d", stats.InputTokens, stats.OutputTokens)
+		}
+	})
+}
+
+func TestTrendRunnerQueryRouteAndCrossScopeTransitions(t *testing.T) {
+	validScope := func(groupTerm string) CrossScopeProposal {
+		return CrossScopeProposal{ContractVersion: CrossScopeContractVersionV1, SubQueries: []CrossScopeSubQuery{{
+			Filters: []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "后台", Role: QueryShapeInclude}},
+			GroupBy: &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: groupTerm},
+		}}}
+	}
+	crossReader := func() *fakeCrossBatchReader {
+		return &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{
+			Total:  2,
+			Groups: []jdserving.CrossStatisticsGroup{{Value: "python", Label: "Python", Count: 2}},
+		}}}
+	}
+
+	t.Run("ordinary route continues ordinary planning", func(t *testing.T) {
+		intent := Intent{ContractVersion: ContractVersionV1, SubQueries: []SubQuery{{
+			ID: "cpp", Dimension: DimensionTechnology, Expressions: []string{"cpp"},
+			Ranking: RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 1},
+		}}, TimeRange: TimeRange{Kind: RangeMonth}, Output: OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine}}
+		intentJSON, err := json.Marshal(intent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider := &runnerClassifierProvider{
+			tags:        []ServiceTag{ServiceTagTrend},
+			queryRoutes: []QueryRouteDecision{{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteOrdinary}},
+			turns: []scriptedToolTurn{
+				{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"technology","value":"cpp","range":"month"}]`)}}},
+				{Intent: intentJSON},
+			},
+		}
+		runner, err := NewTrendRunner(provider, runnerOptionsReader{}, runnerSummaryReader{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Run(context.Background(), "C++ 的岗位数量趋势", func(StreamEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryRouteCalls != 1 || provider.crossScopeCalls != 0 || provider.turnCalls != 2 {
+			t.Fatalf("ordinary route calls=%d scope=%d planner=%d", provider.queryRouteCalls, provider.crossScopeCalls, provider.turnCalls)
+		}
+	})
+
+	t.Run("direct cross route obtains semantic scope", func(t *testing.T) {
+		snapshot := crossTestSnapshot()
+		reader := crossReader()
+		provider := &runnerClassifierProvider{
+			tags:        []ServiceTag{ServiceTagTrend},
+			queryRoutes: []QueryRouteDecision{{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteCross}},
+			crossScopes: []CrossScopeProposal{validScope("主要用了哪些技术")},
+		}
+		var stats TrendRunStats
+		runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.StatsSink = func(value TrendRunStats) { stats = value }
+		if err := runner.Run(context.Background(), "后台岗位主要用了哪些技术？", func(StreamEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryRouteCalls != 1 || provider.crossScopeCalls != 1 || provider.turnCalls != 0 || stats.QueryShapeRoute != QueryShapeRouteAICross {
+			t.Fatalf("direct cross calls=%d/%d planner=%d stats=%#v", provider.queryRouteCalls, provider.crossScopeCalls, provider.turnCalls, stats)
+		}
+	})
+
+	t.Run("corrected route obtains semantic scope", func(t *testing.T) {
+		snapshot := crossTestSnapshot()
+		reader := crossReader()
+		provider := &runnerClassifierProvider{
+			tags: []ServiceTag{ServiceTagTrend},
+			queryRoutes: []QueryRouteDecision{
+				{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteOrdinary},
+				{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteCross},
+			},
+			crossScopes: []CrossScopeProposal{validScope("主要用了哪些技术")},
+		}
+		var stats TrendRunStats
+		runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.StatsSink = func(value TrendRunStats) { stats = value }
+		if err := runner.Run(context.Background(), "后台岗位主要用了哪些技术？", func(StreamEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryRouteCalls != 2 || provider.crossScopeCalls != 1 || stats.QueryShapeRoute != QueryShapeRouteRecheckedAICross || stats.QueryShapeCorrectionStatus != QueryShapeCorrectionAccepted {
+			t.Fatalf("corrected cross calls=%d/%d stats=%#v", provider.queryRouteCalls, provider.crossScopeCalls, stats)
+		}
+	})
+
+	t.Run("invalid scope uses high confidence fallback without another route call", func(t *testing.T) {
+		snapshot := crossTestSnapshot()
+		reader := crossReader()
+		provider := &runnerClassifierProvider{
+			tags:        []ServiceTag{ServiceTagTrend},
+			queryRoutes: []QueryRouteDecision{{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteCross}},
+			crossScopes: []CrossScopeProposal{{ContractVersion: CrossScopeContractVersionV1}},
+		}
+		var stats TrendRunStats
+		runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.StatsSink = func(value TrendRunStats) { stats = value }
+		if err := runner.Run(context.Background(), "后台岗位主要用了哪些技术？", func(StreamEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if provider.queryRouteCalls != 1 || provider.crossScopeCalls != 1 || stats.QueryShapeRoute != QueryShapeRouteApplicationFallback || stats.QueryShapeCorrectionStatus != QueryShapeCorrectionNotNeeded {
+			t.Fatalf("invalid scope fallback calls=%d/%d stats=%#v", provider.queryRouteCalls, provider.crossScopeCalls, stats)
+		}
+	})
+
+	t.Run("invalid scope without complete fallback never broadens to global ranking", func(t *testing.T) {
+		snapshot := crossTestSnapshot()
+		reader := crossReader()
+		provider := &runnerClassifierProvider{
+			tags:        []ServiceTag{ServiceTagTrend},
+			queryRoutes: []QueryRouteDecision{{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteCross}},
+			crossScopes: []CrossScopeProposal{{
+				ContractVersion: CrossScopeContractVersionV1,
+				SubQueries: []CrossScopeSubQuery{{
+					Filters: []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "量子", Role: QueryShapeInclude}},
+					GroupBy: &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: "哪些技术"},
+				}},
+			}},
+		}
+		runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = runner.Run(context.Background(), "量子岗位哪些技术最多？", func(StreamEvent) error { return nil })
+		if err == nil || provider.queryRouteCalls != 1 || provider.crossScopeCalls != 1 || provider.turnCalls != 0 || len(reader.queries) != 0 {
+			t.Fatalf("invalid scope broadened: err=%v calls=%d/%d planner=%d stats=%#v", err, provider.queryRouteCalls, provider.crossScopeCalls, provider.turnCalls, reader.queries)
+		}
+	})
 }
 
 func TestTrendRunnerRequestsQueryShapeBeforeRuleMissAndDeterministicCross(t *testing.T) {
@@ -1026,7 +1317,7 @@ func TestTrendRunnerControlledDebugQueryShapeAcceptance(t *testing.T) {
 			if provider.queryShapeCalls != 1 || provider.turnCalls != 0 || len(reader.queries) != 1 || containsOperation(stream, ToolRankTrendValues) {
 				t.Fatalf("controlled cross run used a model ranking: query-shape:%d planner:%d statistics:%#v stream:%#v", provider.queryShapeCalls, provider.turnCalls, reader.queries, stream)
 			}
-			assertBoundedQueryShapeTrace(t, collector.events, QueryShapeRouteAICross, QueryShapeCorrectionNotNeeded, 3)
+			assertBoundedQueryShapeTrace(t, collector.events, QueryShapeRouteAICross, QueryShapeCorrectionNotNeeded, 5)
 		})
 	}
 
@@ -1211,7 +1502,7 @@ func TestTrendRunnerDebugRecordsBoundedQueryShapeRouteWithoutToolOperation(t *te
 			shapeEvents = append(shapeEvents, event)
 		}
 	}
-	if len(shapeEvents) != 5 || shapeEvents[0].Operation != "initial" || shapeEvents[0].Status != "requested" || shapeEvents[1].Operation != "validation" || shapeEvents[1].Status != "completed" || shapeEvents[2].Operation != "correction" || shapeEvents[2].Status != "requested" || shapeEvents[3].Operation != "validation" || shapeEvents[3].Status != "failed" || shapeEvents[4].Operation != "terminal" || shapeEvents[4].QueryShapeRoute != QueryShapeRouteApplicationFallback || shapeEvents[4].QueryShapeCorrectionStatus != QueryShapeCorrectionTimedOut {
+	if len(shapeEvents) != 5 || shapeEvents[0].Operation != "route_initial" || shapeEvents[0].Status != "requested" || shapeEvents[1].Operation != "route_validation" || shapeEvents[1].Status != "completed" || shapeEvents[2].Operation != "route_correction" || shapeEvents[2].Status != "requested" || shapeEvents[3].Operation != "route_validation" || shapeEvents[3].Status != "failed" || shapeEvents[4].Operation != "terminal" || shapeEvents[4].QueryShapeRoute != QueryShapeRouteApplicationFallback || shapeEvents[4].QueryShapeCorrectionStatus != QueryShapeCorrectionTimedOut {
 		t.Fatalf("query-shape debug trace = %#v", shapeEvents)
 	}
 	if shapeEvents[1].InputTokens != 17 || shapeEvents[1].OutputTokens != 5 || shapeEvents[3].InputTokens != 17 || shapeEvents[3].OutputTokens != 5 {
@@ -1234,6 +1525,61 @@ func TestTrendRunnerDebugRecordsBoundedQueryShapeRouteWithoutToolOperation(t *te
 		for _, value := range forbidden {
 			if strings.Contains(string(data), value) {
 				t.Fatalf("query-shape debug event leaked %q: %s", value, data)
+			}
+		}
+	}
+}
+
+func TestTrendRunnerQueryRouteAndCrossScopeDebugKeepsScopeFailureBounded(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &fakeCrossBatchReader{}
+	provider := &runnerClassifierProvider{
+		tags:        []ServiceTag{ServiceTagTrend},
+		queryRoutes: []QueryRouteDecision{{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteCross}},
+		crossScopes: []CrossScopeProposal{{
+			ContractVersion: CrossScopeContractVersionV1,
+			SubQueries: []CrossScopeSubQuery{{
+				Filters: []QueryShapeFilter{{Dimension: DimensionJobFamily, UserTerm: "量子", Role: QueryShapeInclude}},
+				GroupBy: &QueryShapeGrouping{Dimension: DimensionTechnology, UserTerm: "哪些技术"},
+			}},
+		}},
+	}
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := &debugEventCollector{}
+	err = runner.RunDebug(context.Background(), "量子岗位哪些技术最多？", func(StreamEvent) error { return nil }, collector)
+	if err == nil {
+		t.Fatal("invalid cross scope unexpectedly succeeded")
+	}
+	var shapeEvents []DebugTraceEvent
+	for _, event := range collector.events {
+		if event.Type == DebugEventQueryShape {
+			shapeEvents = append(shapeEvents, event)
+		}
+	}
+	wantOperations := []string{"route_initial", "route_validation", "scope", "scope_validation", "scope_grounding"}
+	if len(shapeEvents) != len(wantOperations) {
+		t.Fatalf("debug query-shape events = %#v", shapeEvents)
+	}
+	for index, operation := range wantOperations {
+		if shapeEvents[index].Operation != operation {
+			t.Fatalf("debug operation %d=%q want=%q", index, shapeEvents[index].Operation, operation)
+		}
+	}
+	grounding := shapeEvents[len(shapeEvents)-1]
+	if grounding.Status != "failed" || grounding.Error == nil || grounding.Error.Code == "" {
+		t.Fatalf("scope grounding failure = %#v", grounding)
+	}
+	for _, event := range shapeEvents {
+		data, marshalErr := json.Marshal(event)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		for _, forbidden := range []string{"量子", "哪些技术", "prompt", "sql", "model_response"} {
+			if strings.Contains(strings.ToLower(string(data)), strings.ToLower(forbidden)) {
+				t.Fatalf("debug event leaked %q: %s", forbidden, data)
 			}
 		}
 	}

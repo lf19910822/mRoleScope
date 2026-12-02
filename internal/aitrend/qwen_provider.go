@@ -28,19 +28,31 @@ type IntentUsageProvider interface {
 	AnalyzeIntentUsage(context.Context, string, *ContractError) ([]byte, int, int, error)
 }
 
-// QueryShapeProvider decides whether a classified trend request is an
-// ordinary trend or an application-owned current-statistics cross query. The
-// returned contract contains semantic roles only and never executable
-// Serving parameters.
-type QueryShapeProvider interface {
-	DecideQueryShape(context.Context, string, *QueryShapeCorrection) (QueryShapeDecision, error)
+// QueryRouteProvider decides whether a classified trend request continues
+// through ordinary planning or requires a semantic cross scope. It owns no
+// statistics or other execution policy.
+type QueryRouteProvider interface {
+	DecideQueryRoute(context.Context, string, *QueryShapeCorrection) (QueryRouteDecision, error)
 }
 
-// QueryShapeUsageProvider retains provider-reported usage for the optional
-// query-shape turn without widening the existing IntentProvider seam.
-type QueryShapeUsageProvider interface {
-	QueryShapeProvider
-	DecideQueryShapeUsage(context.Context, string, *QueryShapeCorrection) (QueryShapeDecision, int, int, error)
+// QueryRouteUsageProvider retains provider-reported usage for the route turn
+// without widening the existing IntentProvider seam.
+type QueryRouteUsageProvider interface {
+	QueryRouteProvider
+	DecideQueryRouteUsage(context.Context, string, *QueryShapeCorrection) (QueryRouteDecision, int, int, error)
+}
+
+// CrossScopeProvider supplies only semantic filter and grouping roles after
+// a route has selected cross statistics.
+type CrossScopeProvider interface {
+	DecideCrossScope(context.Context, string) (CrossScopeProposal, error)
+}
+
+// CrossScopeUsageProvider retains provider-reported usage for the cross-scope
+// turn without widening the existing IntentProvider seam.
+type CrossScopeUsageProvider interface {
+	CrossScopeProvider
+	DecideCrossScopeUsage(context.Context, string) (CrossScopeProposal, int, int, error)
 }
 
 // QwenIntentProvider is a fixed Qwen adapter for the trend intent contract.
@@ -153,10 +165,20 @@ type qwenTrendJSONSchema struct {
 	Schema json.RawMessage `json:"schema"`
 }
 
-var qwenQueryShapeSchemaV1 = json.RawMessage(`{
+var qwenQueryRouteSchemaV1 = json.RawMessage(`{
   "type":"object",
   "properties":{
-    "contract_version":{"const":"ai-trend-query-shape-v1"},
+    "contract_version":{"const":"ai-trend-query-route-v1"},
+    "route":{"enum":["ordinary","cross"]}
+  },
+  "required":["contract_version","route"],
+  "additionalProperties":false
+}`)
+
+var qwenCrossScopeSchemaV1 = json.RawMessage(`{
+  "type":"object",
+  "properties":{
+    "contract_version":{"const":"ai-trend-cross-scope-v1"},
     "sub_queries":{"type":"array","minItems":1,"maxItems":8,"items":{"$ref":"#/$defs/sub_query"}}
   },
   "required":["contract_version","sub_queries"],
@@ -184,37 +206,11 @@ var qwenQueryShapeSchemaV1 = json.RawMessage(`{
     "sub_query":{
       "type":"object",
       "properties":{
-        "id":{"type":"string","minLength":1,"maxLength":120},
-        "kind":{"enum":["ordinary","cross"]},
-        "filters":{"type":"array","maxItems":4,"items":{"$ref":"#/$defs/filter"}},
-        "group_by":{"type":["object","null"]},
-        "statistic":{"type":"string"},
-        "order":{"type":"string"},
-        "limit":{"type":"integer","minimum":0,"maximum":1000000},
-        "independent_curves":{"type":"boolean"}
+        "filters":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/filter"}},
+        "group_by":{"$ref":"#/$defs/grouping"}
       },
-      "required":["id","kind","filters","group_by","statistic","order","limit","independent_curves"],
-      "additionalProperties":false,
-      "allOf":[{
-        "if":{"properties":{"kind":{"const":"ordinary"}},"required":["kind"]},
-        "then":{"properties":{
-          "filters":{"type":"array","maxItems":0},
-          "group_by":{"type":"null"},
-          "statistic":{"const":""},
-          "order":{"const":""},
-          "limit":{"const":0},
-          "independent_curves":{"const":false}
-        }},
-        "else":{"properties":{
-          "kind":{"const":"cross"},
-          "filters":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/filter"}},
-          "group_by":{"$ref":"#/$defs/grouping"},
-          "statistic":{"const":"current_effective_jobs"},
-          "order":{"const":"desc"},
-          "limit":{"type":"integer","minimum":1,"maximum":1000000},
-          "independent_curves":{"const":true}
-        }}
-      }]
+      "required":["filters","group_by"],
+      "additionalProperties":false
     }
   }
 }`)
@@ -256,20 +252,25 @@ const serviceModePromptV1 = `你是 mRoleScope 的服务类别分类器。
 
 同一个 TAG 只能输出一次；不同 TAG 可以同时输出。只根据用户当前问题判断，不继承其他请求的记忆。`
 
-const queryShapePromptV1 = `你是 mRoleScope 的趋势查询形状决策器。
-你的唯一职责是根据用户本次趋势问题，只返回符合 ai-trend-query-shape-v1 的 JSON 对象；不要回答用户、不要调用工具、不要生成曲线、不要解释推理过程。
+const queryRoutePromptV1 = `你是 mRoleScope 的趋势查询路由决策器。
+你的唯一职责是根据用户本次趋势问题，只返回符合 ai-trend-query-route-v1 的 JSON 对象；不要回答用户、不要调用工具、不要生成曲线、不要解释推理过程。
 
-JSON 顶层只能有 contract_version 和 sub_queries 两个字段。contract_version 必须是 "ai-trend-query-shape-v1"。每个 sub_queries 项只能有 id、kind、filters、group_by、statistic、order、limit、independent_curves 八个字段。
+JSON 顶层只能有 contract_version 和 route 两个字段。contract_version 必须是 "ai-trend-query-route-v1"。route 只能是 ordinary 或 cross。
+- ordinary：用户要求的是普通单维趋势、数量、排名或比较，或者没有在原话中同时确认不同的筛选范围和分组维度。
+- cross：用户原话同时确认了筛选范围和不同的分组维度，例如“后台岗位主要用了哪些技术”。
 
-每个子问题只能是：
-- ordinary：普通单维趋势。filters 必须为空数组，group_by 为 null，statistic、order 为空字符串，limit 为 0，independent_curves 为 false。
-- cross：当前有效岗位的交叉统计。只在用户原话同时明确筛选范围和不同的分组维度时使用；filters 的 user_term、group_by 的 user_term 必须是用户问题中的原词片段。cross 必须使用 current_effective_jobs、desc 和明确的展示数量；最多 8 条独立曲线。
+不得输出筛选值、统计指标、排序、数量、曲线策略、标识、SQL、时间范围、工具参数或任何未在 Schema 中的字段。
+如果服务端附带重判证据，只能据此修正 route，不能增加条件。`
 
-ordinary 示例：{"contract_version":"ai-trend-query-shape-v1","sub_queries":[{"id":"ordinary-1","kind":"ordinary","filters":[],"group_by":null,"statistic":"","order":"","limit":0,"independent_curves":false}]}
-cross 示例中的 filter 结构必须是 {"dimension":"job_family","user_term":"后台","role":"include"}；group_by 结构必须是 {"dimension":"technology","user_term":"主要用了哪些技术"}。
+const crossScopePromptV1 = `你是 mRoleScope 的趋势交叉范围决策器。
+你的唯一职责是在已确定需要交叉统计后，根据用户本次趋势问题，只返回符合 ai-trend-cross-scope-v1 的 JSON 对象；不要回答用户、不要调用工具、不要生成曲线、不要解释推理过程。
 
-只能使用 technology、project、job_family、location 四个维度。filter 必须标注 include 或 exclude。不得输出 SQL、正式值、数据库标识、岗位/JD 标识、时间范围、工具参数或任何未在 Schema 中的字段。
-如果服务端附带重判证据，只能据此修正本次 JSON，不能增加未出现的条件。`
+JSON 顶层只能有 contract_version 和 sub_queries 两个字段。contract_version 必须是 "ai-trend-cross-scope-v1"。每个 sub_queries 项只能有 filters 和 group_by。
+
+filters 是 1 至 4 个筛选角色。每项只能有 dimension、user_term、role：dimension 只能是 technology、project、job_family、location；user_term 必须是用户原话的连续片段；role 只能是 include 或 exclude。
+group_by 是一个分组角色，只能有 dimension 和 user_term；它必须与 filters 使用不同维度，user_term 也必须是用户原话的连续片段。
+
+不得输出统计指标、排序、数量、曲线策略、标识、SQL、正式值、时间范围、工具参数或任何未在 Schema 中的字段。`
 
 const assistantReplyGuidanceExamples = `
 可优先使用以下简单示例：
@@ -407,122 +408,121 @@ func (provider *QwenIntentProvider) ClassifyServiceModes(ctx context.Context, qu
 	return classification, payload.Usage.PromptTokens, payload.Usage.CompletionTokens, nil
 }
 
-// DecideQueryShape requests the bounded semantic route without exposing any
-// model tools. The application validates and resolves it against the Serving
-// snapshot before any cross-statistics work can occur.
-func (provider *QwenIntentProvider) DecideQueryShape(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryShapeDecision, error) {
-	decision, _, _, err := provider.DecideQueryShapeUsage(ctx, query, correction)
+// DecideQueryRoute requests the compact semantic route without exposing tools
+// or execution-policy fields. A correction, when present, has already been
+// reduced to bounded server-authored evidence.
+func (provider *QwenIntentProvider) DecideQueryRoute(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryRouteDecision, error) {
+	decision, _, _, err := provider.DecideQueryRouteUsage(ctx, query, correction)
 	return decision, err
 }
 
-// DecideQueryShapeUsage is the usage-aware QueryShapeProvider extension. A
-// correction, when present, has already been reduced to literal user wording
-// and semantic roles by the application.
-func (provider *QwenIntentProvider) DecideQueryShapeUsage(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryShapeDecision, int, int, error) {
+func (provider *QwenIntentProvider) DecideQueryRouteUsage(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryRouteDecision, int, int, error) {
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
-		return QueryShapeDecision{}, 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
+		return QueryRouteDecision{}, 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
-	userPrompt, err := queryShapeUserPrompt(query, correction)
+	userPrompt, err := queryRouteUserPrompt(query, correction)
 	if err != nil {
-		return QueryShapeDecision{}, 0, 0, err
+		return QueryRouteDecision{}, 0, 0, err
 	}
 	model := QueryShapeModelFromContext(ctx)
-	payload, err := provider.requestTrendTurn(ctx, "decide_query_shape", qwenTrendRequest{
+	payload, err := provider.requestTrendTurn(ctx, "decide_query_route", qwenTrendRequest{
 		EnableThinking: false,
 		Messages: []qwenTrendMessage{
-			{Role: "system", Content: queryShapePromptV1},
+			{Role: "system", Content: queryRoutePromptV1},
 			{Role: "user", Content: userPrompt},
 		},
 		Model:          model,
-		ResponseFormat: qwenQueryShapeResponseFormat(model),
+		ResponseFormat: qwenQueryRouteResponseFormat(model),
 		Temperature:    0,
 	})
 	if err != nil {
-		return QueryShapeDecision{}, 0, 0, err
+		return QueryRouteDecision{}, 0, 0, err
 	}
 	inputTokens, outputTokens := payload.Usage.PromptTokens, payload.Usage.CompletionTokens
-	message := payload.Choices[0].Message
-	if len(message.ToolCalls) > 0 {
-		return QueryShapeDecision{}, inputTokens, outputTokens, queryShapeContractError(ErrorInvalidCombination, "model_response", "查询形状请求不得包含工具调用")
+	content, contentErr := queryShapeResponseContent(payload, "query_route", "查询路由")
+	if contentErr != nil {
+		return QueryRouteDecision{}, inputTokens, outputTokens, contentErr
 	}
-	content := strings.TrimSpace(message.Content)
-	if content == "" {
-		return QueryShapeDecision{}, inputTokens, outputTokens, queryShapeContractError(ErrorMissingField, "query_shape", "查询形状为空")
-	}
-	if len(content) > MaxToolOutputBytes {
-		return QueryShapeDecision{}, inputTokens, outputTokens, queryShapeContractError(ErrorLimitExceeded, "query_shape", "查询形状超出限制")
-	}
-	decision, err := decodeQwenQueryShapeDecision([]byte(content), query)
+	decision, err := DecodeQueryRouteDecision([]byte(content))
 	if err != nil {
-		return QueryShapeDecision{}, inputTokens, outputTokens, err
+		return QueryRouteDecision{}, inputTokens, outputTokens, err
 	}
 	return decision, inputTokens, outputTokens, nil
 }
 
-func qwenQueryShapeResponseFormat(model string) *qwenTrendResponseFormat {
+// DecideCrossScope requests only the semantic filters and grouping after the
+// Runner has accepted a cross route.
+func (provider *QwenIntentProvider) DecideCrossScope(ctx context.Context, query string) (CrossScopeProposal, error) {
+	proposal, _, _, err := provider.DecideCrossScopeUsage(ctx, query)
+	return proposal, err
+}
+
+func (provider *QwenIntentProvider) DecideCrossScopeUsage(ctx context.Context, query string) (CrossScopeProposal, int, int, error) {
+	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
+		return CrossScopeProposal{}, 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
+	}
+	model := QueryShapeModelFromContext(ctx)
+	payload, err := provider.requestTrendTurn(ctx, "decide_cross_scope", qwenTrendRequest{
+		EnableThinking: false,
+		Messages: []qwenTrendMessage{
+			{Role: "system", Content: crossScopePromptV1},
+			{Role: "user", Content: strings.TrimSpace(query)},
+		},
+		Model:          model,
+		ResponseFormat: qwenCrossScopeResponseFormat(model),
+		Temperature:    0,
+	})
+	if err != nil {
+		return CrossScopeProposal{}, 0, 0, err
+	}
+	inputTokens, outputTokens := payload.Usage.PromptTokens, payload.Usage.CompletionTokens
+	content, contentErr := queryShapeResponseContent(payload, "cross_scope", "交叉范围")
+	if contentErr != nil {
+		return CrossScopeProposal{}, inputTokens, outputTokens, contentErr
+	}
+	proposal, err := DecodeCrossScopeProposal([]byte(content), query)
+	if err != nil {
+		return CrossScopeProposal{}, inputTokens, outputTokens, err
+	}
+	return proposal, inputTokens, outputTokens, nil
+}
+
+func qwenQueryRouteResponseFormat(model string) *qwenTrendResponseFormat {
 	if model == qwenQueryShapeFlashModel {
 		return &qwenTrendResponseFormat{
 			Type:       "json_schema",
-			JSONSchema: &qwenTrendJSONSchema{Name: QueryShapeContractVersionV1, Strict: true, Schema: qwenQueryShapeSchemaV1},
+			JSONSchema: &qwenTrendJSONSchema{Name: QueryRouteContractVersionV1, Strict: true, Schema: qwenQueryRouteSchemaV1},
 		}
 	}
 	return &qwenTrendResponseFormat{Type: "json_object"}
 }
 
-// decodeQwenQueryShapeDecision keeps the application contract authoritative
-// while accepting only the two closed JSON Object variations observed from the
-// currently authorized Qwen profile. Neither variation contributes executable
-// Serving parameters: ordinary's single include is discarded, and count maps
-// to the sole supported current-effective-jobs statistic.
-func decodeQwenQueryShapeDecision(data []byte, query string) (QueryShapeDecision, error) {
-	decision, strictErr := DecodeQueryShapeDecision(data, query)
-	if strictErr == nil {
-		return decision, nil
-	}
-
-	var compatibility QueryShapeDecision
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&compatibility); err != nil {
-		return QueryShapeDecision{}, strictErr
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return QueryShapeDecision{}, strictErr
-	}
-	if compatibility.ContractVersion != QueryShapeContractVersionV1 {
-		return QueryShapeDecision{}, strictErr
-	}
-
-	normalizedQuery := normalizeExpression(query)
-	for index := range compatibility.SubQueries {
-		subQuery := &compatibility.SubQueries[index]
-		switch subQuery.Kind {
-		case QueryShapeOrdinary:
-			if !compatibleQwenOrdinaryFilter(subQuery.Filters, normalizedQuery) {
-				return QueryShapeDecision{}, strictErr
-			}
-			subQuery.Filters = nil
-		case QueryShapeCross:
-			if subQuery.Statistic == QueryShapeStatistic("count") {
-				subQuery.Statistic = QueryShapeCurrentEffectiveJobs
-			}
+func qwenCrossScopeResponseFormat(model string) *qwenTrendResponseFormat {
+	if model == qwenQueryShapeFlashModel {
+		return &qwenTrendResponseFormat{
+			Type:       "json_schema",
+			JSONSchema: &qwenTrendJSONSchema{Name: CrossScopeContractVersionV1, Strict: true, Schema: qwenCrossScopeSchemaV1},
 		}
 	}
-	if err := ValidateQueryShapeDecision(compatibility, query); err != nil {
-		return QueryShapeDecision{}, strictErr
-	}
-	return compatibility, nil
+	return &qwenTrendResponseFormat{Type: "json_object"}
 }
 
-func compatibleQwenOrdinaryFilter(filters []QueryShapeFilter, normalizedQuery string) bool {
-	if len(filters) != 1 {
-		return false
+func queryShapeResponseContent(payload qwenTrendResponse, field, label string) (string, error) {
+	message := payload.Choices[0].Message
+	if len(message.ToolCalls) > 0 {
+		return "", queryShapeContractError(ErrorInvalidCombination, "model_response", label+"请求不得包含工具调用")
 	}
-	filter := filters[0]
-	return filter.Role == QueryShapeInclude && isCrossDimension(filter.Dimension) && queryShapeTermBelongsToQuery(filter.UserTerm, normalizedQuery)
+	content := strings.TrimSpace(message.Content)
+	if content == "" {
+		return "", queryShapeContractError(ErrorMissingField, field, label+"为空")
+	}
+	if len(content) > MaxToolOutputBytes {
+		return "", queryShapeContractError(ErrorLimitExceeded, field, label+"超出限制")
+	}
+	return content, nil
 }
 
-func queryShapeUserPrompt(query string, correction *QueryShapeCorrection) (string, error) {
+func queryRouteUserPrompt(query string, correction *QueryShapeCorrection) (string, error) {
 	query = strings.TrimSpace(query)
 	if err := validateQueryShapeCorrection(correction, query); err != nil {
 		return "", err
