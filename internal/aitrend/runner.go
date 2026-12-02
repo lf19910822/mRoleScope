@@ -376,10 +376,12 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 					tools.CrossRun = crossRun
 					queryShapeRoute = QueryShapeRouteApplicationFallback
 				}
-			} else if queryShapeErr != nil {
+			} else if queryShapeErr != nil && queryShapeRequestsCross(firstDecision) {
+				// A model that proposed a cross scope but failed application
+				// validation must never be widened into an ordinary/global trend.
 				return queryShapeErr
 			}
-		} else if queryShapeErr != nil {
+		} else if queryShapeErr != nil && queryShapeRequestsCross(firstDecision) {
 			return queryShapeErr
 		}
 	} else if tools.Cross != nil && usesToolSession {
