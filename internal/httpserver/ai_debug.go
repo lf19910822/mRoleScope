@@ -21,12 +21,13 @@ func (r Router) aiTrendDebug(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8*1024)
 	var request struct {
-		Query     string            `json:"query"`
-		SessionID string            `json:"session_id,omitempty"`
-		TraceName string            `json:"trace_name,omitempty"`
-		UserID    string            `json:"user_id,omitempty"`
-		Metadata  map[string]string `json:"metadata,omitempty"`
-		Tags      []string          `json:"tags,omitempty"`
+		Query           string            `json:"query"`
+		QueryShapeModel string            `json:"query_shape_model,omitempty"`
+		SessionID       string            `json:"session_id,omitempty"`
+		TraceName       string            `json:"trace_name,omitempty"`
+		UserID          string            `json:"user_id,omitempty"`
+		Metadata        map[string]string `json:"metadata,omitempty"`
+		Tags            []string          `json:"tags,omitempty"`
 	}
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
@@ -46,6 +47,11 @@ func (r Router) aiTrendDebug(c *gin.Context) {
 	}
 	if err := aitrend.ValidateLangfuseTraceContext(debugConfig.Langfuse.TraceContext); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_trace_context"})
+		return
+	}
+	runContext, err := aitrend.WithQueryShapeModel(c.Request.Context(), request.QueryShapeModel)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
 	writer := bufio.NewWriter(c.Writer)
@@ -72,7 +78,6 @@ func (r Router) aiTrendDebug(c *gin.Context) {
 	c.Header("Content-Type", "application/x-ndjson; charset=utf-8")
 	c.Header("Cache-Control", "no-store")
 	c.Status(http.StatusOK)
-	runContext := c.Request.Context()
 	if r.aiDebugConfig.Timeout > 0 {
 		var cancel context.CancelFunc
 		runContext, cancel = context.WithTimeout(runContext, r.aiDebugConfig.Timeout)

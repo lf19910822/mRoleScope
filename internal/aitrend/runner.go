@@ -275,6 +275,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	tools.Snapshot = newServingSnapshot(options)
 	tools.Resolver = resolver
 	if hasClassifier && serviceTagsContain(serviceTags, ServiceTagTrend) {
+		queryShapeModel := QueryShapeModelFromContext(ctx)
 		queryShapeProvider, ok := runner.Provider.(QueryShapeProvider)
 		if !ok {
 			return &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI query shape is not configured"}
@@ -284,32 +285,32 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 			if correction != nil {
 				operation = "correction"
 			}
-			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: operation, Status: "requested"}); err != nil {
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: operation, Status: "requested", QueryShapeModel: queryShapeModel}); err != nil {
 				return QueryShapeDecision{}, err
 			}
 			var decision QueryShapeDecision
 			var providerErr error
+			var queryShapeInput, queryShapeOutput int
 			if usageProvider, ok := runner.Provider.(QueryShapeUsageProvider); ok {
-				var input, output int
-				decision, input, output, providerErr = usageProvider.DecideQueryShapeUsage(ctx, query, correction)
-				inputTokens += input
-				outputTokens += output
+				decision, queryShapeInput, queryShapeOutput, providerErr = usageProvider.DecideQueryShapeUsage(ctx, query, correction)
+				inputTokens += queryShapeInput
+				outputTokens += queryShapeOutput
 			} else {
 				decision, providerErr = queryShapeProvider.DecideQueryShape(ctx, query, correction)
 			}
 			if providerErr != nil {
-				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "failed", Error: safeErrorFrom(providerErr)}); err != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "failed", Error: safeErrorFrom(providerErr), QueryShapeModel: queryShapeModel, InputTokens: queryShapeInput, OutputTokens: queryShapeOutput}); err != nil {
 					return QueryShapeDecision{}, err
 				}
 				return QueryShapeDecision{}, providerErr
 			}
 			if validationErr := ValidateQueryShapeDecision(decision, query); validationErr != nil {
-				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "failed", Error: safeErrorFrom(validationErr)}); err != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "failed", Error: safeErrorFrom(validationErr), QueryShapeModel: queryShapeModel, InputTokens: queryShapeInput, OutputTokens: queryShapeOutput}); err != nil {
 					return QueryShapeDecision{}, err
 				}
 				return decision, validationErr
 			}
-			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "completed"}); err != nil {
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "validation", Status: "completed", QueryShapeModel: queryShapeModel, InputTokens: queryShapeInput, OutputTokens: queryShapeOutput}); err != nil {
 				return QueryShapeDecision{}, err
 			}
 			return decision, nil
@@ -397,7 +398,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		result.QueryShapeCorrectionStatus = queryShapeCorrectionStatus
 		if err := recordDebug(ctx, DebugTraceEvent{
 			Type: DebugEventQueryShape, Operation: "terminal", Status: string(queryShapeRoute),
-			QueryShapeRoute: queryShapeRoute, QueryShapeCorrectionStatus: queryShapeCorrectionStatus,
+			QueryShapeRoute: queryShapeRoute, QueryShapeCorrectionStatus: queryShapeCorrectionStatus, QueryShapeModel: QueryShapeModelFromContext(ctx),
 		}); err != nil {
 			return err
 		}

@@ -56,6 +56,46 @@ func (function aiTrendDebugRunnerFunc) RunDebug(ctx context.Context, query strin
 	return function(ctx, query, emit, sink)
 }
 
+func TestAITrendDebugSelectsClosedQueryShapeComparisonModel(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantModel  string
+		wantCalls  int
+	}{
+		{name: "default plus", body: `{"query":"哪些项目的岗位最多"}`, wantStatus: http.StatusOK, wantModel: "qwen-plus", wantCalls: 1},
+		{name: "flash", body: `{"query":"哪些项目的岗位最多","query_shape_model":"qwen3.7-flash"}`, wantStatus: http.StatusOK, wantModel: "qwen3.7-flash", wantCalls: 1},
+		{name: "unknown model", body: `{"query":"哪些项目的岗位最多","query_shape_model":"arbitrary-model"}`, wantStatus: http.StatusBadRequest, wantCalls: 0},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			calls := 0
+			runner := aiTrendDebugRunnerFunc(func(ctx context.Context, _ string, _ func(aitrend.StreamEvent) error, _ aitrend.DebugTraceSink) error {
+				calls++
+				if got := aitrend.QueryShapeModelFromContext(ctx); got != testCase.wantModel {
+					t.Fatalf("query-shape model=%q want=%q", got, testCase.wantModel)
+				}
+				return nil
+			})
+			router := NewWithAccessAndAIAndDebug(nil, nil, nil, runner, AIDebugConfig{Enabled: true, MaxEvents: 10, MaxBytes: 4096}, nil)
+			request := httptest.NewRequest(http.MethodPost, "/internal/ai-debug", strings.NewReader(testCase.body))
+			request.RemoteAddr = "127.0.0.1:1234"
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != testCase.wantStatus {
+				t.Fatalf("status=%d body=%s want=%d", response.Code, response.Body.String(), testCase.wantStatus)
+			}
+			if calls != testCase.wantCalls {
+				t.Fatalf("runner calls=%d want=%d", calls, testCase.wantCalls)
+			}
+			if testCase.wantStatus == http.StatusBadRequest && !strings.Contains(response.Body.String(), "invalid_request") {
+				t.Fatalf("invalid selector body=%s", response.Body.String())
+			}
+		})
+	}
+}
+
 func TestAITrendDebugRejectsWhenDisabledOrNonLoopback(t *testing.T) {
 	runner := aiTrendDebugRunnerFunc(func(context.Context, string, func(aitrend.StreamEvent) error, aitrend.DebugTraceSink) error {
 		t.Fatal("debug runner was invoked")
