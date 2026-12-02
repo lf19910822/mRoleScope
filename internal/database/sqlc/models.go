@@ -2499,6 +2499,8 @@ type AiTrendRequestAudit struct {
 	ClassificationInputTokenCount  int32
 	ClassificationOutputTokenCount int32
 	ClassificationDurationMs       int64
+	QueryShapeRoute                string
+	QueryShapeCorrectionStatus     string
 }
 
 type AiTrendRequestAuditTool struct {
