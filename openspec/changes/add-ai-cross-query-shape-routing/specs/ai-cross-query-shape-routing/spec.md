@@ -54,6 +54,10 @@ Qwen 查询形状初判和唯一允许的重判 SHALL 使用当前北京工作�
 - **WHEN** 查询形状初判不可用或未通过严格解码，且应用未从用户原话和正式快照确认完整交叉范围
 - **THEN** 系统 SHALL 记录 `unavailable` 路由并继续既有普通趋势工具规划；不得将该不可用决定当作筛选条件、交叉统计或全局替代答案
 
+#### Scenario: Closed JSON Object compatibility is normalized before validation
+- **WHEN** JSON Object 输出的 ordinary 子问题只有一个属于用户原话的 `include` 条件，或 cross 子问题以 `count` 表示统计目标
+- **THEN** 系统 MAY 分别归一化为空 ordinary 条件和 `current_effective_jobs`，随后仍 SHALL 执行完整本地严格校验与正式快照验证；任何 exclude、多条件、未知枚举、未知字段或未出现在用户原话的条件 SHALL 被拒绝
+
 ### Requirement: Application validates and owns cross-statistics execution
 
 应用 SHALL 使用同次请求的正式快照解析用户原词、验证范围并执行受限交叉统计。AI 不得直接调用交叉统计执行能力；无法确认的条件 SHALL 不得被删除、扩展为全局范围或作为已验证条件交付。

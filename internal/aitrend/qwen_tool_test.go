@@ -334,6 +334,87 @@ func TestQwenIntentProviderDecidesQueryShapeWithJSONObjectNoToolRequest(t *testi
 	}
 }
 
+func TestQwenIntentProviderNormalizesClosedJSONObjectQueryShapeCompatibility(t *testing.T) {
+	tests := []struct {
+		name          string
+		query         string
+		content       string
+		wantKind      QueryShapeKind
+		wantFilters   int
+		wantStatistic QueryShapeStatistic
+	}{
+		{
+			name:     "ordinary single include",
+			query:    "C++ 的岗位数量趋势",
+			content:  `{"contract_version":"ai-trend-query-shape-v1","sub_queries":[{"id":"cpp","kind":"ordinary","filters":[{"dimension":"technology","user_term":"C++","role":"include"}],"group_by":null,"statistic":"","order":"","limit":0,"independent_curves":false}]}`,
+			wantKind: QueryShapeOrdinary, wantFilters: 0,
+		},
+		{
+			name:     "cross count alias",
+			query:    "后台岗位主要用了哪些技术？",
+			content:  `{"contract_version":"ai-trend-query-shape-v1","sub_queries":[{"id":"backend-technologies","kind":"cross","filters":[{"dimension":"job_family","user_term":"后台","role":"include"}],"group_by":{"dimension":"technology","user_term":"主要用了哪些技术"},"statistic":"count","order":"desc","limit":8,"independent_curves":true}]}`,
+			wantKind: QueryShapeCross, wantFilters: 1, wantStatistic: QueryShapeCurrentEffectiveJobs,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writeQwenResponse(writer, map[string]any{"content": test.content}, 5, 3)
+			}))
+			defer server.Close()
+			provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+			decision, err := provider.DecideQueryShape(context.Background(), test.query, nil)
+			if err != nil || len(decision.SubQueries) != 1 {
+				t.Fatalf("decision=%#v err=%v", decision, err)
+			}
+			subQuery := decision.SubQueries[0]
+			if subQuery.Kind != test.wantKind || len(subQuery.Filters) != test.wantFilters || subQuery.Statistic != test.wantStatistic {
+				t.Fatalf("normalized query shape=%#v", subQuery)
+			}
+		})
+	}
+}
+
+func TestQwenIntentProviderRejectsOpenEndedJSONObjectQueryShapeCompatibility(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "ordinary exclude",
+			content: `{"contract_version":"ai-trend-query-shape-v1","sub_queries":[{"id":"cpp","kind":"ordinary","filters":[{"dimension":"technology","user_term":"C++","role":"exclude"}],"group_by":null,"statistic":"","order":"","limit":0,"independent_curves":false}]}`,
+		},
+		{
+			name:    "ordinary multiple filters",
+			content: `{"contract_version":"ai-trend-query-shape-v1","sub_queries":[{"id":"cpp","kind":"ordinary","filters":[{"dimension":"technology","user_term":"C++","role":"include"},{"dimension":"job_family","user_term":"岗位","role":"include"}],"group_by":null,"statistic":"","order":"","limit":0,"independent_curves":false}]}`,
+		},
+		{
+			name:    "ordinary foreign term",
+			content: `{"contract_version":"ai-trend-query-shape-v1","sub_queries":[{"id":"cpp","kind":"ordinary","filters":[{"dimension":"technology","user_term":"Go","role":"include"}],"group_by":null,"statistic":"","order":"","limit":0,"independent_curves":false}]}`,
+		},
+		{
+			name:    "unknown cross statistic",
+			content: `{"contract_version":"ai-trend-query-shape-v1","sub_queries":[{"id":"backend-technologies","kind":"cross","filters":[{"dimension":"job_family","user_term":"后台","role":"include"}],"group_by":{"dimension":"technology","user_term":"主要用了哪些技术"},"statistic":"total","order":"desc","limit":8,"independent_curves":true}]}`,
+		},
+		{
+			name:    "unknown field",
+			content: `{"contract_version":"ai-trend-query-shape-v1","extra":true,"sub_queries":[{"id":"cpp","kind":"ordinary","filters":[],"group_by":null,"statistic":"","order":"","limit":0,"independent_curves":false}]}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writeQwenResponse(writer, map[string]any{"content": test.content}, 5, 3)
+			}))
+			defer server.Close()
+			provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+			if _, err := provider.DecideQueryShape(context.Background(), "C++ 的岗位数量趋势", nil); err == nil {
+				t.Fatal("open-ended compatibility response was accepted")
+			}
+		})
+	}
+}
+
 func TestQwenIntentProviderMapsQueryShapeEmptyInvalidAndTimeoutResponses(t *testing.T) {
 	t.Run("empty response", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
