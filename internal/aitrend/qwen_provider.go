@@ -112,8 +112,6 @@ type qwenTrendRequest struct {
 	Temperature    float64                  `json:"temperature"`
 }
 
-const qwenQueryShapeModel = "qwen-plus"
-
 type qwenTrendMessage struct {
 	Role       string         `json:"role"`
 	Content    string         `json:"content"`
@@ -154,6 +152,72 @@ type qwenTrendJSONSchema struct {
 	Strict bool            `json:"strict"`
 	Schema json.RawMessage `json:"schema"`
 }
+
+var qwenQueryShapeSchemaV1 = json.RawMessage(`{
+  "type":"object",
+  "properties":{
+    "contract_version":{"const":"ai-trend-query-shape-v1"},
+    "sub_queries":{"type":"array","minItems":1,"maxItems":8,"items":{"$ref":"#/$defs/sub_query"}}
+  },
+  "required":["contract_version","sub_queries"],
+  "additionalProperties":false,
+  "$defs":{
+    "filter":{
+      "type":"object",
+      "properties":{
+        "dimension":{"enum":["technology","project","job_family","location"]},
+        "user_term":{"type":"string","minLength":1,"maxLength":120},
+        "role":{"enum":["include","exclude"]}
+      },
+      "required":["dimension","user_term","role"],
+      "additionalProperties":false
+    },
+    "grouping":{
+      "type":"object",
+      "properties":{
+        "dimension":{"enum":["technology","project","job_family","location"]},
+        "user_term":{"type":"string","minLength":1,"maxLength":120}
+      },
+      "required":["dimension","user_term"],
+      "additionalProperties":false
+    },
+    "sub_query":{
+      "type":"object",
+      "properties":{
+        "id":{"type":"string","minLength":1,"maxLength":120},
+        "kind":{"enum":["ordinary","cross"]},
+        "filters":{"type":"array","maxItems":4,"items":{"$ref":"#/$defs/filter"}},
+        "group_by":{"type":["object","null"]},
+        "statistic":{"type":"string"},
+        "order":{"type":"string"},
+        "limit":{"type":"integer","minimum":0,"maximum":1000000},
+        "independent_curves":{"type":"boolean"}
+      },
+      "required":["id","kind","filters","group_by","statistic","order","limit","independent_curves"],
+      "additionalProperties":false,
+      "allOf":[{
+        "if":{"properties":{"kind":{"const":"ordinary"}},"required":["kind"]},
+        "then":{"properties":{
+          "filters":{"type":"array","maxItems":0},
+          "group_by":{"type":"null"},
+          "statistic":{"const":""},
+          "order":{"const":""},
+          "limit":{"const":0},
+          "independent_curves":{"const":false}
+        }},
+        "else":{"properties":{
+          "kind":{"const":"cross"},
+          "filters":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/filter"}},
+          "group_by":{"$ref":"#/$defs/grouping"},
+          "statistic":{"const":"current_effective_jobs"},
+          "order":{"const":"desc"},
+          "limit":{"type":"integer","minimum":1,"maximum":1000000},
+          "independent_curves":{"const":true}
+        }}
+      }]
+    }
+  }
+}`)
 
 type qwenTrendResponse struct {
 	Choices []struct {
@@ -362,17 +426,16 @@ func (provider *QwenIntentProvider) DecideQueryShapeUsage(ctx context.Context, q
 	if err != nil {
 		return QueryShapeDecision{}, 0, 0, err
 	}
+	model := QueryShapeModelFromContext(ctx)
 	payload, err := provider.requestTrendTurn(ctx, "decide_query_shape", qwenTrendRequest{
 		EnableThinking: false,
 		Messages: []qwenTrendMessage{
 			{Role: "system", Content: queryShapePromptV1},
 			{Role: "user", Content: userPrompt},
 		},
-		Model: qwenQueryShapeModel,
-		ResponseFormat: &qwenTrendResponseFormat{
-			Type: "json_object",
-		},
-		Temperature: 0,
+		Model:          model,
+		ResponseFormat: qwenQueryShapeResponseFormat(model),
+		Temperature:    0,
 	})
 	if err != nil {
 		return QueryShapeDecision{}, 0, 0, err
@@ -394,6 +457,16 @@ func (provider *QwenIntentProvider) DecideQueryShapeUsage(ctx context.Context, q
 		return QueryShapeDecision{}, inputTokens, outputTokens, err
 	}
 	return decision, inputTokens, outputTokens, nil
+}
+
+func qwenQueryShapeResponseFormat(model string) *qwenTrendResponseFormat {
+	if model == qwenQueryShapeFlashModel {
+		return &qwenTrendResponseFormat{
+			Type:       "json_schema",
+			JSONSchema: &qwenTrendJSONSchema{Name: QueryShapeContractVersionV1, Strict: true, Schema: qwenQueryShapeSchemaV1},
+		}
+	}
+	return &qwenTrendResponseFormat{Type: "json_object"}
 }
 
 // decodeQwenQueryShapeDecision keeps the application contract authoritative

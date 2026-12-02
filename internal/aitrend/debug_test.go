@@ -76,6 +76,26 @@ func TestDebugTraceEventDoesNotContainHTTPHeaders(t *testing.T) {
 	}
 }
 
+func TestDebugTraceRecorderAllowsOnlyApprovedQueryShapeModel(t *testing.T) {
+	var events []DebugTraceEvent
+	recorder, err := NewDebugTraceRecorder(func(event DebugTraceEvent) error {
+		events = append(events, event)
+		return nil
+	}, 2, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recorder.Record(DebugTraceEvent{Type: DebugEventQueryShape, QueryShapeModel: "arbitrary-model"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recorder.Record(DebugTraceEvent{Type: DebugEventQueryShape, QueryShapeModel: qwenQueryShapeFlashModel}); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].QueryShapeModel != "" || events[1].QueryShapeModel != qwenQueryShapeFlashModel {
+		t.Fatalf("query-shape debug models=%#v", events)
+	}
+}
+
 func TestQwenProviderDebugCapturesBodiesWithoutAuthorization(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Header.Get("Authorization") != "Bearer test-key" {

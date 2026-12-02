@@ -429,6 +429,17 @@ func (provider *runnerClassifierProvider) DecideQueryShape(_ context.Context, _ 
 	return QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{ID: "ordinary", Kind: QueryShapeOrdinary}}}, nil
 }
 
+type runnerQueryShapeUsageProvider struct {
+	*runnerClassifierProvider
+	inputTokens  int
+	outputTokens int
+}
+
+func (provider *runnerQueryShapeUsageProvider) DecideQueryShapeUsage(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryShapeDecision, int, int, error) {
+	decision, err := provider.runnerClassifierProvider.DecideQueryShape(ctx, query, correction)
+	return decision, provider.inputTokens, provider.outputTokens, err
+}
+
 func (provider *runnerClassifierProvider) nextTurn() (scriptedToolTurn, error) {
 	provider.turnCalls++
 	if len(provider.turns) == 0 {
@@ -1176,7 +1187,7 @@ func TestTrendRunnerDebugRecordsBoundedQueryShapeRouteWithoutToolOperation(t *te
 		Groups: []jdserving.CrossStatisticsGroup{{Value: "python", Label: "Python", Count: 2}},
 	}}}
 	ordinary := QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: []QueryShapeSubQuery{{ID: "ordinary", Kind: QueryShapeOrdinary}}}
-	provider := &runnerClassifierProvider{tags: []ServiceTag{ServiceTagTrend}, queryShapes: []QueryShapeDecision{ordinary}, queryShapeErrors: []error{nil, context.DeadlineExceeded}}
+	provider := &runnerQueryShapeUsageProvider{runnerClassifierProvider: &runnerClassifierProvider{tags: []ServiceTag{ServiceTagTrend}, queryShapes: []QueryShapeDecision{ordinary}, queryShapeErrors: []error{nil, context.DeadlineExceeded}}, inputTokens: 17, outputTokens: 5}
 	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1184,7 +1195,11 @@ func TestTrendRunnerDebugRecordsBoundedQueryShapeRouteWithoutToolOperation(t *te
 	collector := &debugEventCollector{}
 	runner.Debug = collector
 	var events []StreamEvent
-	if err := runner.Run(context.Background(), "后台岗位主要用了哪些技术？", func(event StreamEvent) error {
+	comparisonContext, err := WithQueryShapeModel(context.Background(), qwenQueryShapeFlashModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(comparisonContext, "后台岗位主要用了哪些技术？", func(event StreamEvent) error {
 		events = append(events, event)
 		return nil
 	}); err != nil {
@@ -1199,6 +1214,9 @@ func TestTrendRunnerDebugRecordsBoundedQueryShapeRouteWithoutToolOperation(t *te
 	if len(shapeEvents) != 5 || shapeEvents[0].Operation != "initial" || shapeEvents[0].Status != "requested" || shapeEvents[1].Operation != "validation" || shapeEvents[1].Status != "completed" || shapeEvents[2].Operation != "correction" || shapeEvents[2].Status != "requested" || shapeEvents[3].Operation != "validation" || shapeEvents[3].Status != "failed" || shapeEvents[4].Operation != "terminal" || shapeEvents[4].QueryShapeRoute != QueryShapeRouteApplicationFallback || shapeEvents[4].QueryShapeCorrectionStatus != QueryShapeCorrectionTimedOut {
 		t.Fatalf("query-shape debug trace = %#v", shapeEvents)
 	}
+	if shapeEvents[1].InputTokens != 17 || shapeEvents[1].OutputTokens != 5 || shapeEvents[3].InputTokens != 17 || shapeEvents[3].OutputTokens != 5 {
+		t.Fatalf("query-shape debug usage = %#v", shapeEvents)
+	}
 	for _, event := range events {
 		if event.Type == StreamEventOperation && (event.Tool == "decide_query_shape" || event.Tool == "query_shape") {
 			t.Fatalf("query shape leaked into user-visible tool operations: %#v", events)
@@ -1206,6 +1224,9 @@ func TestTrendRunnerDebugRecordsBoundedQueryShapeRouteWithoutToolOperation(t *te
 	}
 	forbidden := []string{"后台", "主要用了哪些技术", `"backend"`, "SQL", "prompt", "evidence"}
 	for _, event := range shapeEvents {
+		if event.QueryShapeModel != qwenQueryShapeFlashModel {
+			t.Fatalf("query-shape debug model=%q want=%q", event.QueryShapeModel, qwenQueryShapeFlashModel)
+		}
 		data, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)

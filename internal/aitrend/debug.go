@@ -36,6 +36,9 @@ type DebugTraceEvent struct {
 	ExportErrorCode            string                     `json:"upload_error_code,omitempty"`
 	QueryShapeRoute            QueryShapeRoute            `json:"query_shape_route,omitempty"`
 	QueryShapeCorrectionStatus QueryShapeCorrectionStatus `json:"query_shape_correction_status,omitempty"`
+	QueryShapeModel            string                     `json:"query_shape_model,omitempty"`
+	InputTokens                int                        `json:"input_tokens,omitempty"`
+	OutputTokens               int                        `json:"output_tokens,omitempty"`
 }
 
 const (
@@ -114,6 +117,13 @@ func (recorder *DebugTraceRecorder) Record(event DebugTraceEvent) error {
 	event.Params = redactDebugJSON(event.Params)
 	event.Result = redactDebugJSON(event.Result)
 	event.Body = redactDebugJSON(event.Body)
+	event.QueryShapeModel = normalizeQueryShapeModel(event.QueryShapeModel)
+	if event.InputTokens < 0 {
+		event.InputTokens = 0
+	}
+	if event.OutputTokens < 0 {
+		event.OutputTokens = 0
+	}
 	if event.Stream != nil {
 		stream := *event.Stream
 		stream.Params = redactDebugJSON(stream.Params)

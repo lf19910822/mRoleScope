@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -331,6 +332,94 @@ func TestQwenIntentProviderDecidesQueryShapeWithJSONObjectNoToolRequest(t *testi
 	}})
 	if err != nil || len(second.SubQueries) != 1 || requests != 2 {
 		t.Fatalf("corrected query shape = %#v requests=%d err=%v", second, requests, err)
+	}
+}
+
+func TestQwenIntentProviderQueryShapeModelStaysScopedToQueryShapeTurns(t *testing.T) {
+	type requestProfile struct {
+		model      string
+		format     string
+		schemaName string
+		strict     bool
+		hasTools   bool
+		hasMax     bool
+	}
+	var models []string
+	var profiles []requestProfile
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var body struct {
+			Model          string                  `json:"model"`
+			Tools          []qwenTool              `json:"tools"`
+			ResultFormat   string                  `json:"result_format"`
+			ResponseFormat qwenTrendResponseFormat `json:"response_format"`
+			MaxTokens      *int                    `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		models = append(models, body.Model)
+		profile := requestProfile{model: body.Model, format: body.ResponseFormat.Type, hasTools: len(body.Tools) > 0, hasMax: body.MaxTokens != nil}
+		if body.ResponseFormat.JSONSchema != nil {
+			profile.schemaName = body.ResponseFormat.JSONSchema.Name
+			profile.strict = body.ResponseFormat.JSONSchema.Strict
+		}
+		profiles = append(profiles, profile)
+		switch {
+		case body.ResponseFormat.Type == "json_object" || body.ResponseFormat.Type == "json_schema" && body.ResponseFormat.JSONSchema != nil && body.ResponseFormat.JSONSchema.Name == QueryShapeContractVersionV1:
+			writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-query-shape-v1","sub_queries":[{"id":"ordinary-1","kind":"ordinary","filters":[],"group_by":null,"statistic":"","order":"","limit":0,"independent_curves":false}]}`}, 7, 3)
+		case len(body.Tools) > 0:
+			writeQwenResponse(writer, map[string]any{"tool_calls": []any{map[string]any{
+				"id": "values", "type": "function", "function": map[string]string{"name": string(ToolListAvailableValues), "arguments": `{"dimension":"technology"}`},
+			}}}, 7, 3)
+		case body.ResponseFormat.Type == "json_schema" && body.ResponseFormat.JSONSchema != nil && body.ResponseFormat.JSONSchema.Name == ServiceModeContractVersionV1:
+			writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-service-mode-v1","service_tags":["trend"]}`}, 7, 3)
+		default:
+			writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-agent-v1","response_modes":["guidance"]}`}, 7, 3)
+		}
+	}))
+	defer server.Close()
+
+	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	flashContext, err := WithQueryShapeModel(context.Background(), qwenQueryShapeFlashModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := "C++ 的岗位数量趋势"
+	if _, _, _, err := provider.DecideQueryShapeUsage(flashContext, query, nil); err != nil {
+		t.Fatalf("flash initial query shape: %v", err)
+	}
+	if _, err := provider.DecideQueryShape(flashContext, query, &QueryShapeCorrection{Evidence: []QueryShapeEvidence{{UserTerm: "C++", Dimension: DimensionTechnology, Role: QueryShapeEvidenceFilter}}}); err != nil {
+		t.Fatalf("flash corrected query shape: %v", err)
+	}
+	if _, _, _, err := provider.ClassifyServiceModes(flashContext, query); err != nil {
+		t.Fatalf("classification with comparison context: %v", err)
+	}
+	if _, err := provider.PlanTrendTools(flashContext, query, nil, nil); err != nil {
+		t.Fatalf("tool planning with comparison context: %v", err)
+	}
+	if _, err := provider.FinalizeAgent(flashContext, query, nil, nil); err != nil {
+		t.Fatalf("final delivery with comparison context: %v", err)
+	}
+	if _, err := provider.DecideQueryShape(context.Background(), query, nil); err != nil {
+		t.Fatalf("default query shape: %v", err)
+	}
+	wantModels := []string{
+		qwenQueryShapeFlashModel, qwenQueryShapeFlashModel,
+		qwenQueryShapeModel, qwenQueryShapeModel, qwenQueryShapeModel, qwenQueryShapeModel,
+	}
+	if !slices.Equal(models, wantModels) {
+		t.Fatalf("models=%#v want=%#v", models, wantModels)
+	}
+	wantProfiles := []requestProfile{
+		{model: qwenQueryShapeFlashModel, format: "json_schema", schemaName: QueryShapeContractVersionV1, strict: true},
+		{model: qwenQueryShapeFlashModel, format: "json_schema", schemaName: QueryShapeContractVersionV1, strict: true},
+		{model: qwenQueryShapeModel, format: "json_schema", schemaName: ServiceModeContractVersionV1, strict: true, hasMax: true},
+		{model: qwenQueryShapeModel, hasTools: true, hasMax: true},
+		{model: qwenQueryShapeModel, format: "json_schema", schemaName: AgentContractVersionV1, strict: true, hasMax: true},
+		{model: qwenQueryShapeModel, format: "json_object"},
+	}
+	if !slices.Equal(profiles, wantProfiles) {
+		t.Fatalf("profiles=%#v want=%#v", profiles, wantProfiles)
 	}
 }
 
