@@ -282,6 +282,91 @@ func TestQwenIntentProviderClassifiesServiceModesWithStrictNoToolRequest(t *test
 	}
 }
 
+func TestQwenIntentProviderDecidesQueryShapeWithStrictNoToolRequest(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		var body struct {
+			Messages []qwenTrendMessage      `json:"messages"`
+			Tools    []qwenTool              `json:"tools"`
+			Format   qwenTrendResponseFormat `json:"response_format"`
+			Max      int                     `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Tools) != 0 || body.Max != 420 || body.Format.JSONSchema == nil || !body.Format.JSONSchema.Strict || !strings.Contains(string(body.Format.JSONSchema.Schema), QueryShapeContractVersionV1) {
+			t.Fatalf("query shape request is not strict and tool-free: %#v", body)
+		}
+		if len(body.Messages) != 2 || !strings.Contains(body.Messages[0].Content, "查询形状") || !strings.Contains(body.Messages[1].Content, "后台岗位主要用了哪些技术") {
+			t.Fatalf("query shape messages = %#v", body.Messages)
+		}
+		if requests == 1 {
+			if strings.Contains(body.Messages[1].Content, "证据") {
+				t.Fatalf("initial query shape request unexpectedly has correction evidence: %q", body.Messages[1].Content)
+			}
+		} else {
+			if !strings.Contains(body.Messages[1].Content, "后台") || !strings.Contains(body.Messages[1].Content, "主要用了哪些技术") || !strings.Contains(body.Messages[1].Content, "filter") || !strings.Contains(body.Messages[1].Content, "group") || strings.Contains(body.Messages[1].Content, "backend") {
+				t.Fatalf("query shape correction leaked or omitted evidence: %q", body.Messages[1].Content)
+			}
+		}
+		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-query-shape-v1","sub_queries":[{"id":"backend-technologies","kind":"cross","filters":[{"dimension":"job_family","user_term":"后台","role":"include"}],"group_by":{"dimension":"technology","user_term":"主要用了哪些技术"},"statistic":"current_effective_jobs","order":"desc","limit":8,"independent_curves":true}]}`}, 23, 9)
+	}))
+	defer server.Close()
+
+	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	query := "后台岗位主要用了哪些技术？"
+	first, input, output, err := provider.DecideQueryShapeUsage(context.Background(), query, nil)
+	if err != nil || input != 23 || output != 9 || len(first.SubQueries) != 1 || first.SubQueries[0].Kind != QueryShapeCross {
+		t.Fatalf("initial query shape = %#v usage=%d/%d err=%v", first, input, output, err)
+	}
+	second, err := provider.DecideQueryShape(context.Background(), query, &QueryShapeCorrection{Evidence: []QueryShapeEvidence{
+		{UserTerm: "后台", Dimension: DimensionJobFamily, Role: QueryShapeEvidenceFilter},
+		{UserTerm: "主要用了哪些技术", Dimension: DimensionTechnology, Role: QueryShapeEvidenceGroup},
+	}})
+	if err != nil || len(second.SubQueries) != 1 || requests != 2 {
+		t.Fatalf("corrected query shape = %#v requests=%d err=%v", second, requests, err)
+	}
+}
+
+func TestQwenIntentProviderMapsQueryShapeEmptyInvalidAndTimeoutResponses(t *testing.T) {
+	t.Run("empty response", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			writeQwenResponse(writer, map[string]any{"content": ""}, 2, 1)
+		}))
+		defer server.Close()
+		provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+		_, _, _, err := provider.DecideQueryShapeUsage(context.Background(), "C++ 的岗位数量趋势", nil)
+		if contractErr, ok := err.(*ContractError); !ok || contractErr.Code != ErrorMissingField || contractErr.Field != "query_shape" {
+			t.Fatalf("err = %#v", err)
+		}
+	})
+	t.Run("invalid response", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-query-shape-v1","sub_queries":[]}`}, 2, 1)
+		}))
+		defer server.Close()
+		provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+		_, _, _, err := provider.DecideQueryShapeUsage(context.Background(), "C++ 的岗位数量趋势", nil)
+		if contractErr, ok := err.(*ContractError); !ok || contractErr.Code != ErrorLimitExceeded || contractErr.Field != "sub_queries" {
+			t.Fatalf("err = %#v", err)
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			time.Sleep(100 * time.Millisecond)
+		}))
+		defer server.Close()
+		provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+		defer cancel()
+		_, _, _, err := provider.DecideQueryShapeUsage(ctx, "C++ 的岗位数量趋势", nil)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %#v", err)
+		}
+	})
+}
+
 func TestQwenIntentProviderUsesServerDeterminedServiceTagsInPlannerPrompt(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		var body struct {

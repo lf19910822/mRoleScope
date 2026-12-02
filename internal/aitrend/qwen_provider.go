@@ -28,6 +28,21 @@ type IntentUsageProvider interface {
 	AnalyzeIntentUsage(context.Context, string, *ContractError) ([]byte, int, int, error)
 }
 
+// QueryShapeProvider decides whether a classified trend request is an
+// ordinary trend or an application-owned current-statistics cross query. The
+// returned contract contains semantic roles only and never executable
+// Serving parameters.
+type QueryShapeProvider interface {
+	DecideQueryShape(context.Context, string, *QueryShapeCorrection) (QueryShapeDecision, error)
+}
+
+// QueryShapeUsageProvider retains provider-reported usage for the optional
+// query-shape turn without widening the existing IntentProvider seam.
+type QueryShapeUsageProvider interface {
+	QueryShapeProvider
+	DecideQueryShapeUsage(context.Context, string, *QueryShapeCorrection) (QueryShapeDecision, int, int, error)
+}
+
 // QwenIntentProvider is a fixed Qwen Plus adapter for the trend intent
 // contract. It does not expose a caller-selected URL, model, or arbitrary
 // prompt and never logs request text, provider responses, or credentials.
@@ -173,6 +188,46 @@ const serviceModePromptV1 = `你是 mRoleScope 的服务类别分类器。
 
 同一个 TAG 只能输出一次；不同 TAG 可以同时输出。只根据用户当前问题判断，不继承其他请求的记忆。`
 
+const queryShapePromptV1 = `你是 mRoleScope 的趋势查询形状决策器。
+你的唯一职责是根据用户本次趋势问题，返回符合 ai-trend-query-shape-v1 Schema 的 JSON；不要回答用户、不要调用工具、不要生成曲线、不要解释推理过程。
+
+每个子问题只能是：
+- ordinary：普通单维趋势。filters 必须为空数组，group_by 为 null，statistic、order 为空字符串，limit 为 0，independent_curves 为 false。
+- cross：当前有效岗位的交叉统计。只在用户原话同时明确筛选范围和不同的分组维度时使用；filters 的 user_term、group_by 的 user_term 必须是用户问题中的原词片段。cross 必须使用 current_effective_jobs、desc 和明确的展示数量；最多 8 条独立曲线。
+
+只能使用 technology、project、job_family、location 四个维度。filter 必须标注 include 或 exclude。不得输出 SQL、正式值、数据库标识、岗位/JD 标识、时间范围、工具参数或任何未在 Schema 中的字段。
+如果服务端附带重判证据，只能据此修正本次 JSON，不能增加未出现的条件。`
+
+var queryShapeSchemaV1 = json.RawMessage(`{
+  "type":"object",
+  "additionalProperties":false,
+  "required":["contract_version","sub_queries"],
+  "properties":{
+    "contract_version":{"const":"ai-trend-query-shape-v1"},
+    "sub_queries":{
+      "type":"array","minItems":1,"maxItems":16,
+      "items":{
+        "type":"object","additionalProperties":false,
+        "required":["id","kind","filters","group_by","statistic","order","limit","independent_curves"],
+        "properties":{
+          "id":{"type":"string","minLength":1,"maxLength":128},
+          "kind":{"enum":["ordinary","cross"]},
+          "filters":{"type":["array","null"],"maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["dimension","user_term","role"],"properties":{"dimension":{"enum":["technology","project","job_family","location"]},"user_term":{"type":"string","minLength":1,"maxLength":128},"role":{"enum":["include","exclude"]}}}},
+          "group_by":{"type":["object","null"],"additionalProperties":false,"required":["dimension","user_term"],"properties":{"dimension":{"enum":["technology","project","job_family","location"]},"user_term":{"type":"string","minLength":1,"maxLength":128}}},
+          "statistic":{"enum":["","current_effective_jobs"]},
+          "order":{"enum":["","desc"]},
+          "limit":{"type":"integer","minimum":0,"maximum":1000000},
+          "independent_curves":{"type":"boolean"}
+        },
+        "allOf":[
+          {"if":{"properties":{"kind":{"const":"ordinary"}}},"then":{"properties":{"filters":{"type":"array","maxItems":0},"group_by":{"type":"null"},"statistic":{"const":""},"order":{"const":""},"limit":{"const":0},"independent_curves":{"const":false}}}},
+          {"if":{"properties":{"kind":{"const":"cross"}}},"then":{"properties":{"filters":{"type":"array","minItems":1},"group_by":{"type":"object"},"statistic":{"const":"current_effective_jobs"},"order":{"const":"desc"},"limit":{"minimum":1},"independent_curves":{"type":"boolean"}}}}
+        ]
+      }
+    }
+  }
+}`)
+
 const assistantReplyGuidanceExamples = `
 可优先使用以下简单示例：
 1. 比较 Go 和 Python 的岗位数量
@@ -307,6 +362,79 @@ func (provider *QwenIntentProvider) ClassifyServiceModes(ctx context.Context, qu
 		return ServiceModeClassification{}, payload.Usage.PromptTokens, payload.Usage.CompletionTokens, err
 	}
 	return classification, payload.Usage.PromptTokens, payload.Usage.CompletionTokens, nil
+}
+
+// DecideQueryShape requests the bounded semantic route without exposing any
+// model tools. The application validates and resolves it against the Serving
+// snapshot before any cross-statistics work can occur.
+func (provider *QwenIntentProvider) DecideQueryShape(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryShapeDecision, error) {
+	decision, _, _, err := provider.DecideQueryShapeUsage(ctx, query, correction)
+	return decision, err
+}
+
+// DecideQueryShapeUsage is the usage-aware QueryShapeProvider extension. A
+// correction, when present, has already been reduced to literal user wording
+// and semantic roles by the application.
+func (provider *QwenIntentProvider) DecideQueryShapeUsage(ctx context.Context, query string, correction *QueryShapeCorrection) (QueryShapeDecision, int, int, error) {
+	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
+		return QueryShapeDecision{}, 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
+	}
+	userPrompt, err := queryShapeUserPrompt(query, correction)
+	if err != nil {
+		return QueryShapeDecision{}, 0, 0, err
+	}
+	payload, err := provider.requestTrendTurn(ctx, "decide_query_shape", qwenTrendRequest{
+		EnableThinking: false,
+		MaxTokens:      420,
+		Messages: []qwenTrendMessage{
+			{Role: "system", Content: queryShapePromptV1},
+			{Role: "user", Content: userPrompt},
+		},
+		Model: "qwen-plus",
+		ResponseFormat: &qwenTrendResponseFormat{
+			Type:       "json_schema",
+			JSONSchema: &qwenTrendJSONSchema{Name: QueryShapeContractVersionV1, Strict: true, Schema: queryShapeSchemaV1},
+		},
+		Temperature: 0,
+	})
+	if err != nil {
+		return QueryShapeDecision{}, 0, 0, err
+	}
+	inputTokens, outputTokens := payload.Usage.PromptTokens, payload.Usage.CompletionTokens
+	message := payload.Choices[0].Message
+	if len(message.ToolCalls) > 0 {
+		return QueryShapeDecision{}, inputTokens, outputTokens, queryShapeContractError(ErrorInvalidCombination, "model_response", "查询形状请求不得包含工具调用")
+	}
+	content := strings.TrimSpace(message.Content)
+	if content == "" {
+		return QueryShapeDecision{}, inputTokens, outputTokens, queryShapeContractError(ErrorMissingField, "query_shape", "查询形状为空")
+	}
+	if len(content) > MaxToolOutputBytes {
+		return QueryShapeDecision{}, inputTokens, outputTokens, queryShapeContractError(ErrorLimitExceeded, "query_shape", "查询形状超出限制")
+	}
+	decision, err := DecodeQueryShapeDecision([]byte(content), query)
+	if err != nil {
+		return QueryShapeDecision{}, inputTokens, outputTokens, err
+	}
+	return decision, inputTokens, outputTokens, nil
+}
+
+func queryShapeUserPrompt(query string, correction *QueryShapeCorrection) (string, error) {
+	query = strings.TrimSpace(query)
+	if err := validateQueryShapeCorrection(correction, query); err != nil {
+		return "", err
+	}
+	if correction == nil {
+		return query, nil
+	}
+	data, err := json.Marshal(struct {
+		Question   string                `json:"question"`
+		Correction *QueryShapeCorrection `json:"correction"`
+	}{Question: query, Correction: correction})
+	if err != nil {
+		return "", &ContractError{Code: ErrorProviderFailure, Message: "AI 请求未能生成"}
+	}
+	return string(data), nil
 }
 
 // PlanTrendTools requests only the next bounded tool calls. It deliberately
@@ -458,6 +586,10 @@ func qwenToolHistoryMessages(history []ToolConversation) []qwenTrendMessage {
 
 func planningContractError(code SafeErrorCode, field, message string) *ContractError {
 	return &ContractError{Code: code, Field: field, Message: message, Phase: AgentTurnPhasePlanning}
+}
+
+func queryShapeContractError(code SafeErrorCode, field, message string) *ContractError {
+	return &ContractError{Code: code, Field: field, Message: message}
 }
 
 func finalDeliveryContractError(code SafeErrorCode, field, message string) *ContractError {

@@ -40,6 +40,8 @@ type AuditRecord struct {
 	ClassificationOutputTokenCount int
 	ClassificationDuration         time.Duration
 	ReplyWarningCount              int
+	QueryShapeRoute                QueryShapeRoute
+	QueryShapeCorrectionStatus     QueryShapeCorrectionStatus
 	CreatedAt                      time.Time
 	CompletedAt                    *time.Time
 	ExpiresAt                      time.Time
@@ -70,6 +72,12 @@ func (record AuditRecord) Validate() error {
 	}
 	if record.ClassificationStatus != "" && record.ClassificationStatus != "running" && record.ClassificationStatus != "completed" && record.ClassificationStatus != "failed" {
 		return fmt.Errorf("audit record contains invalid classification status %q", record.ClassificationStatus)
+	}
+	if !validQueryShapeRoute(record.QueryShapeRoute) {
+		return fmt.Errorf("audit record contains invalid query-shape route %q", record.QueryShapeRoute)
+	}
+	if !validQueryShapeCorrectionStatus(record.QueryShapeCorrectionStatus) {
+		return fmt.Errorf("audit record contains invalid query-shape correction status %q", record.QueryShapeCorrectionStatus)
 	}
 	if len(record.ServiceTags) > 0 {
 		if _, err := NormalizeServiceTags(record.ServiceTags); err != nil {
@@ -109,13 +117,14 @@ func (store *AuditStore) Insert(ctx context.Context, record AuditRecord) (string
          ai_attempt_count, tool_call_count, tool_failure_count, input_token_count, output_token_count, duration_ms,
         draft_curve_count, draft_selected_count, draft_warning_count, response_modes, service_tags,
         classification_status, classification_input_token_count, classification_output_token_count, classification_duration_ms,
-        reply_warning_count, created_at, completed_at, expires_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NULLIF($19,''),$20,$21,$22,$23,$24,$25,$26)
+		reply_warning_count, query_shape_route, query_shape_correction_status, created_at, completed_at, expires_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NULLIF($19,''),$20,$21,$22,$23,$24,$25,$26,$27,$28)
         RETURNING id::text`,
 		record.RequestHash, record.IntentHash, record.DraftHash, record.ContractVersion, record.ValidationStatus, record.Status, record.SafeErrorCode,
 		record.AIAttemptCount, record.ToolCallCount, record.ToolFailureCount, record.InputTokenCount, record.OutputTokenCount, record.Duration.Milliseconds(),
 		record.DraftCurveCount, record.DraftSelectedCount, record.DraftWarningCount, responseModeStrings(record.ResponseModes), serviceTagStrings(record.ServiceTags), record.ClassificationStatus,
-		record.ClassificationInputTokenCount, record.ClassificationOutputTokenCount, record.ClassificationDuration.Milliseconds(), record.ReplyWarningCount, record.CreatedAt, record.CompletedAt, record.ExpiresAt).Scan(&id)
+		record.ClassificationInputTokenCount, record.ClassificationOutputTokenCount, record.ClassificationDuration.Milliseconds(), record.ReplyWarningCount,
+		normalizeQueryShapeRoute(record.QueryShapeRoute), normalizeQueryShapeCorrectionStatus(record.QueryShapeCorrectionStatus), record.CreatedAt, record.CompletedAt, record.ExpiresAt).Scan(&id)
 	return id, err
 }
 

@@ -124,6 +124,25 @@ func JobFamilyDisplayName(key string) string {
 	return key
 }
 
+// JobFamilyAliases exposes the reviewed natural-language aliases for a formal
+// family key. Serving consumers use it only to ground a user's own wording in
+// an already published formal filter option; it does not classify a JD or
+// introduce an AI-owned vocabulary.
+func JobFamilyAliases(key string) []string {
+	asset, _ := loadDeterministicJobFamilyDictionary()
+	for _, family := range asset.Families {
+		if string(family.FamilyKey) != key {
+			continue
+		}
+		aliases := make([]string, 0, len(family.Aliases))
+		for _, alias := range family.Aliases {
+			aliases = append(aliases, alias.Value)
+		}
+		return aliases
+	}
+	return nil
+}
+
 // ParseJobFamilyTitle is the public pure parsing seam. It deliberately
 // receives no JD body, source-project metadata, technology, or AI fields.
 func ParseJobFamilyTitle(title string) (JobFamilyTitleResult, error) {
