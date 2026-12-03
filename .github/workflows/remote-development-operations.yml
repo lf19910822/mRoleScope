@@ -34,9 +34,9 @@ on:
           - prepare-v0.4-analysis
           - run-v0.4-candidate-analysis
           - prepare-ai-trial
-          - run-ai-plus-trial
-          - expand-ai-plus
-          - publish-ai-plus
+          - run-ai-trial
+          - expand-ai
+          - publish-ai
           - ai-status
           - ai-logs
           - publish-v0.2-baseline
@@ -150,14 +150,14 @@ jobs:
             prepare-ai-trial)
               expected='PREPARE_AI_TRIAL'
               ;;
-            run-ai-plus-trial)
-              expected='RUN_AI_PLUS_TRIAL'
+            run-ai-trial)
+              expected='RUN_AI_TRIAL'
               ;;
-            expand-ai-plus)
-              expected='EXPAND_AI_PLUS'
+            expand-ai)
+              expected='EXPAND_AI'
               ;;
-            publish-ai-plus)
-              expected='PUBLISH_AI_PLUS'
+            publish-ai)
+              expected='PUBLISH_AI'
               ;;
             publish-v0.2-baseline)
               expected='PUBLISH_V02_BASELINE'

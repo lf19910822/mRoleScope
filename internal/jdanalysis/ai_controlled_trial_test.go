@@ -109,7 +109,7 @@ func TestControlledAITrialConfigurationDigestChangesFromHistoricalOutputBudget(t
 func TestControlledAIOutputAuditDiagnosticContractBindsPersistableExecution(t *testing.T) {
 	want := sha256Hex(strings.Join([]string{
 		controlledAIInputContractSHA256(),
-		"diagnostic_execution=plus_only",
+		"diagnostic_execution=approved_profile",
 		"diagnostic_sample_size=5",
 		"diagnostic_output_audit_execution=ai-output-audit-root-mount-v1",
 	}, "|"))

@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"mrolescope/internal/aimodel"
 )
 
 // CrossInsightProvider can select bounded explanations over verified facts.
@@ -122,8 +124,12 @@ func (provider *QwenIntentProvider) SelectCrossInsights(ctx context.Context, fac
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || len(facts) == 0 || len(facts) > MaxToolOutputBytes || !json.Valid(facts) {
 		return nil, 0, 0, contractError(ErrorConfigurationFailure, "insights", "统计解释暂不可用")
 	}
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendCrossInsight, 400, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText)
+	if profileErr != nil {
+		return nil, 0, 0, profileErr
+	}
 	body, err := json.Marshal(qwenTrendRequest{
-		Model: "qwen-plus", EnableThinking: false, Temperature: 0, MaxTokens: 400,
+		Model: profile.Model, EnableThinking: false, Temperature: 0, MaxTokens: maxTokens,
 		Messages: []qwenTrendMessage{
 			{Role: "system", Content: "根据已验证的当前岗位聚合数据选择需要解释的事实。只能返回结构化引用：top_group 只引用一个有分组结果的子问题，且不得填写 other_sub_query_id；compare_counts 必须引用两个不同子问题。不要将结果与自身比较。不要输出数字、排名文字、自由文本或超出数据的推断。没有有效引用时返回空 insights。"},
 			{Role: "user", Content: string(facts)},
@@ -139,7 +145,7 @@ func (provider *QwenIntentProvider) SelectCrossInsights(ctx context.Context, fac
 	}
 	request.Header.Set("Authorization", "Bearer "+provider.apiKey)
 	request.Header.Set("Content-Type", "application/json")
-	response, err := provider.do(ctx, "select_cross_insights", request)
+	response, err := provider.do(ctx, "select_cross_insights", profile, request)
 	if err != nil {
 		return nil, 0, 0, err
 	}

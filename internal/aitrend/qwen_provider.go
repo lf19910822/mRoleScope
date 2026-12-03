@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"mrolescope/internal/aimodel"
 	"mrolescope/internal/jdanalysis"
 )
 
@@ -64,11 +65,12 @@ type QwenIntentProvider struct {
 	apiKey     string
 	endpoint   string
 	httpClient *http.Client
+	models     *aimodel.Registry
 }
 
 // do captures only provider request/response bodies when a controlled debug
 // sink is present. Authorization headers are deliberately never copied.
-func (provider *QwenIntentProvider) do(ctx context.Context, operation string, request *http.Request) (*http.Response, error) {
+func (provider *QwenIntentProvider) do(ctx context.Context, operation string, profile aimodel.Profile, request *http.Request) (*http.Response, error) {
 	if debugTraceFromContext(ctx) == nil {
 		return provider.httpClient.Do(request)
 	}
@@ -78,7 +80,7 @@ func (provider *QwenIntentProvider) do(ctx context.Context, operation string, re
 	}
 	_ = request.Body.Close()
 	request.Body = io.NopCloser(bytes.NewReader(requestBody))
-	if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventModelRequest, Operation: operation, Body: debugJSON(requestBody)}); err != nil {
+	if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventModelRequest, Operation: operation, Body: debugQwenRequestSummary(requestBody), ModelProfileID: profile.ID, ModelProfileVersion: profile.Version, ModelProfileModel: profile.Model, ModelProfileSHA256: profile.SHA256}); err != nil {
 		return nil, err
 	}
 	response, err := provider.httpClient.Do(request)
@@ -91,14 +93,79 @@ func (provider *QwenIntentProvider) do(ctx context.Context, operation string, re
 	if readErr != nil {
 		return response, readErr
 	}
-	if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventModelResponse, Operation: operation, HTTPStatus: response.StatusCode, Body: debugJSON(responseBody)}); err != nil {
+	if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventModelResponse, Operation: operation, HTTPStatus: response.StatusCode, Body: debugQwenResponseSummary(responseBody), ModelProfileID: profile.ID, ModelProfileVersion: profile.Version, ModelProfileModel: profile.Model, ModelProfileSHA256: profile.SHA256}); err != nil {
 		return response, err
 	}
 	return response, err
 }
 
-func NewQwenIntentProvider(apiKey, workspaceID string, httpClient *http.Client) (*QwenIntentProvider, error) {
-	if strings.TrimSpace(apiKey) == "" || httpClient == nil {
+// debugQwenRequestSummary deliberately omits messages, tool arguments, and
+// request headers. DEBUG proves the bounded transport contract without
+// retaining a prompt or a user-provided term.
+func debugQwenRequestSummary(body []byte) json.RawMessage {
+	var request struct {
+		Model          string                   `json:"model"`
+		MaxTokens      int                      `json:"max_tokens"`
+		Stream         bool                     `json:"stream"`
+		ResponseFormat *qwenTrendResponseFormat `json:"response_format"`
+		Tools          []qwenTool               `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil
+	}
+	summary := map[string]any{
+		"model":      request.Model,
+		"max_tokens": request.MaxTokens,
+		"stream":     request.Stream,
+		"tool_count": len(request.Tools),
+	}
+	if request.ResponseFormat != nil {
+		summary["response_format"] = request.ResponseFormat.Type
+		if request.ResponseFormat.JSONSchema != nil {
+			summary["schema_name"] = request.ResponseFormat.JSONSchema.Name
+			summary["strict_schema"] = request.ResponseFormat.JSONSchema.Strict
+		}
+	}
+	encoded, _ := json.Marshal(summary)
+	return encoded
+}
+
+// debugQwenResponseSummary records only response shape and usage availability.
+// It intentionally drops model content, tool arguments, and error bodies.
+func debugQwenResponseSummary(body []byte) json.RawMessage {
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content   string         `json:"content"`
+				ToolCalls []qwenToolCall `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage *struct {
+			Input  int `json:"prompt_tokens"`
+			Output int `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil
+	}
+	toolCallCount := 0
+	hasContent := false
+	for _, choice := range response.Choices {
+		hasContent = hasContent || choice.Message.Content != ""
+		toolCallCount += len(choice.Message.ToolCalls)
+	}
+	summary := map[string]any{
+		"choice_count":    len(response.Choices),
+		"has_content":     hasContent,
+		"tool_call_count": toolCallCount,
+		"has_usage":       response.Usage != nil,
+	}
+	encoded, _ := json.Marshal(summary)
+	return encoded
+}
+
+func NewQwenIntentProvider(apiKey, workspaceID string, httpClient *http.Client, models *aimodel.Registry) (*QwenIntentProvider, error) {
+	if strings.TrimSpace(apiKey) == "" || httpClient == nil || models == nil {
 		return nil, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
 	baseURL, err := jdanalysis.QwenBeijingWorkspaceCompatibleBaseURL(strings.TrimSpace(workspaceID))
@@ -109,7 +176,93 @@ func NewQwenIntentProvider(apiKey, workspaceID string, httpClient *http.Client) 
 		apiKey:     apiKey,
 		endpoint:   strings.TrimRight(baseURL, "/") + "/chat/completions",
 		httpClient: httpClient,
+		models:     models,
 	}, nil
+}
+
+// ValidateTrendModelRegistry verifies every online role before the API begins
+// making provider calls. A role's requirements are owned here with its
+// request contract, not by runtime configuration.
+func ValidateTrendModelRegistry(models *aimodel.Registry) error {
+	if models == nil {
+		return fmt.Errorf("AI model registry is unavailable")
+	}
+	return models.RequireRoles(map[aimodel.Role][]aimodel.Requirement{
+		aimodel.RoleTrendClassifier:       {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendQueryRoute:       {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendCrossScope:       {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendPlanning:         {aimodel.RequireToolCalling, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendFinalization:     {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendDraftExplanation: {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendCrossInsight:     {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendAssistantReply:   {aimodel.RequireStreamingText},
+	})
+}
+
+// TrendModelRoles returns every online role for a controlled evaluation run.
+// The caller receives a fresh slice and cannot mutate provider state.
+func TrendModelRoles() []aimodel.Role {
+	return []aimodel.Role{
+		aimodel.RoleTrendClassifier,
+		aimodel.RoleTrendQueryRoute,
+		aimodel.RoleTrendCrossScope,
+		aimodel.RoleTrendPlanning,
+		aimodel.RoleTrendFinalization,
+		aimodel.RoleTrendDraftExplanation,
+		aimodel.RoleTrendCrossInsight,
+		aimodel.RoleTrendAssistantReply,
+	}
+}
+
+func (provider *QwenIntentProvider) profileFor(ctx context.Context, role aimodel.Role, requestedMaxTokens int, requirements ...aimodel.Requirement) (aimodel.Profile, int, error) {
+	if provider == nil || provider.models == nil {
+		return aimodel.Profile{}, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
+	}
+	profileID := queryShapeProfileFromContext(ctx)
+	var (
+		profile aimodel.Profile
+		err     error
+	)
+	if profileID != "" && (role == aimodel.RoleTrendQueryRoute || role == aimodel.RoleTrendCrossScope) {
+		profile, err = provider.models.Profile(profileID, requirements...)
+	} else {
+		profile, err = provider.models.Resolve(role, requirements...)
+	}
+	if err != nil {
+		return aimodel.Profile{}, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider profile is not configured"}
+	}
+	if requestedMaxTokens > profile.MaxOutputTokens {
+		requestedMaxTokens = profile.MaxOutputTokens
+	}
+	return profile, requestedMaxTokens, nil
+}
+
+// QueryShapeProfileID reports only the approved profile identity used by the
+// bounded DEBUG trace. It does not expose bindings to public requests.
+func (provider *QwenIntentProvider) QueryShapeProfileID(ctx context.Context) string {
+	profile, _, err := provider.profileFor(ctx, aimodel.RoleTrendQueryRoute, 1, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText)
+	if err != nil {
+		return ""
+	}
+	return profile.ID
+}
+
+// ValidateDebugQueryShapeProfile accepts only an approved profile that can
+// satisfy both strict query-shape contracts. It is intentionally available to
+// the authenticated DEBUG boundary, never to normal trend input.
+func (provider *QwenIntentProvider) ValidateDebugQueryShapeProfile(profileID string) error {
+	if strings.TrimSpace(profileID) == "" {
+		return nil
+	}
+	if provider == nil || provider.models == nil {
+		return fmt.Errorf("AI model profile registry is unavailable")
+	}
+	for _, role := range []aimodel.Role{aimodel.RoleTrendQueryRoute, aimodel.RoleTrendCrossScope} {
+		if _, err := provider.models.Profile(profileID, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText); err != nil {
+			return fmt.Errorf("AI model profile cannot serve %s", role)
+		}
+	}
+	return nil
 }
 
 type qwenTrendRequest struct {
@@ -295,6 +448,10 @@ func (provider *QwenIntentProvider) AnalyzeIntentUsage(ctx context.Context, quer
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
 		return nil, 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendFinalization, 1200, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText)
+	if profileErr != nil {
+		return nil, 0, 0, profileErr
+	}
 	userPrompt := strings.TrimSpace(query)
 	if correction != nil {
 		// ContractError messages are server-authored and bounded. They are the
@@ -303,12 +460,12 @@ func (provider *QwenIntentProvider) AnalyzeIntentUsage(ctx context.Context, quer
 	}
 	body, err := json.Marshal(qwenTrendRequest{
 		EnableThinking: false,
-		MaxTokens:      1200,
+		MaxTokens:      maxTokens,
 		Messages: []qwenTrendMessage{
 			{Role: "system", Content: IntentPromptV1()},
 			{Role: "user", Content: userPrompt},
 		},
-		Model: "qwen-plus",
+		Model: profile.Model,
 		ResponseFormat: &qwenTrendResponseFormat{
 			Type:       "json_schema",
 			JSONSchema: &qwenTrendJSONSchema{Name: AgentContractVersionV1, Strict: true, Schema: json.RawMessage(agentSchemaForServiceTags(serviceTagsFromContext(ctx)))},
@@ -324,7 +481,7 @@ func (provider *QwenIntentProvider) AnalyzeIntentUsage(ctx context.Context, quer
 	}
 	request.Header.Set("Authorization", "Bearer "+provider.apiKey)
 	request.Header.Set("Content-Type", "application/json")
-	response, err := provider.do(ctx, "analyze_intent", request)
+	response, err := provider.do(ctx, "analyze_intent", profile, request)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, 0, 0, err
@@ -356,14 +513,18 @@ func (provider *QwenIntentProvider) ClassifyServiceModes(ctx context.Context, qu
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
 		return ServiceModeClassification{}, 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendClassifier, 180, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText)
+	if profileErr != nil {
+		return ServiceModeClassification{}, 0, 0, profileErr
+	}
 	body, err := json.Marshal(qwenTrendRequest{
 		EnableThinking: false,
-		MaxTokens:      180,
+		MaxTokens:      maxTokens,
 		Messages: []qwenTrendMessage{
 			{Role: "system", Content: serviceModePromptV1},
 			{Role: "user", Content: strings.TrimSpace(query)},
 		},
-		Model:       "qwen-plus",
+		Model:       profile.Model,
 		Temperature: 0,
 		ResponseFormat: &qwenTrendResponseFormat{
 			Type:       "json_schema",
@@ -379,7 +540,7 @@ func (provider *QwenIntentProvider) ClassifyServiceModes(ctx context.Context, qu
 	}
 	request.Header.Set("Authorization", "Bearer "+provider.apiKey)
 	request.Header.Set("Content-Type", "application/json")
-	response, err := provider.do(ctx, "classify_service_modes", request)
+	response, err := provider.do(ctx, "classify_service_modes", profile, request)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return ServiceModeClassification{}, 0, 0, err
@@ -424,15 +585,19 @@ func (provider *QwenIntentProvider) DecideQueryRouteUsage(ctx context.Context, q
 	if err != nil {
 		return QueryRouteDecision{}, 0, 0, err
 	}
-	model := QueryShapeModelFromContext(ctx)
-	payload, err := provider.requestTrendTurn(ctx, "decide_query_route", qwenTrendRequest{
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendQueryRoute, 400, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText)
+	if profileErr != nil {
+		return QueryRouteDecision{}, 0, 0, profileErr
+	}
+	payload, err := provider.requestTrendTurn(ctx, "decide_query_route", profile, qwenTrendRequest{
 		EnableThinking: false,
+		MaxTokens:      maxTokens,
 		Messages: []qwenTrendMessage{
 			{Role: "system", Content: queryRoutePromptV1},
 			{Role: "user", Content: userPrompt},
 		},
-		Model:          model,
-		ResponseFormat: qwenQueryRouteResponseFormat(model),
+		Model:          profile.Model,
+		ResponseFormat: qwenQueryRouteResponseFormat(),
 		Temperature:    0,
 	})
 	if err != nil {
@@ -461,15 +626,19 @@ func (provider *QwenIntentProvider) DecideCrossScopeUsage(ctx context.Context, q
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
 		return CrossScopeProposal{}, 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
-	model := QueryShapeModelFromContext(ctx)
-	payload, err := provider.requestTrendTurn(ctx, "decide_cross_scope", qwenTrendRequest{
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendCrossScope, 600, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText)
+	if profileErr != nil {
+		return CrossScopeProposal{}, 0, 0, profileErr
+	}
+	payload, err := provider.requestTrendTurn(ctx, "decide_cross_scope", profile, qwenTrendRequest{
 		EnableThinking: false,
+		MaxTokens:      maxTokens,
 		Messages: []qwenTrendMessage{
 			{Role: "system", Content: crossScopePromptV1},
 			{Role: "user", Content: strings.TrimSpace(query)},
 		},
-		Model:          model,
-		ResponseFormat: qwenCrossScopeResponseFormat(model),
+		Model:          profile.Model,
+		ResponseFormat: qwenCrossScopeResponseFormat(),
 		Temperature:    0,
 	})
 	if err != nil {
@@ -487,24 +656,18 @@ func (provider *QwenIntentProvider) DecideCrossScopeUsage(ctx context.Context, q
 	return proposal, inputTokens, outputTokens, nil
 }
 
-func qwenQueryRouteResponseFormat(model string) *qwenTrendResponseFormat {
-	if model == qwenQueryShapeFlashModel {
-		return &qwenTrendResponseFormat{
-			Type:       "json_schema",
-			JSONSchema: &qwenTrendJSONSchema{Name: QueryRouteContractVersionV1, Strict: true, Schema: qwenQueryRouteSchemaV1},
-		}
+func qwenQueryRouteResponseFormat() *qwenTrendResponseFormat {
+	return &qwenTrendResponseFormat{
+		Type:       "json_schema",
+		JSONSchema: &qwenTrendJSONSchema{Name: QueryRouteContractVersionV1, Strict: true, Schema: qwenQueryRouteSchemaV1},
 	}
-	return &qwenTrendResponseFormat{Type: "json_object"}
 }
 
-func qwenCrossScopeResponseFormat(model string) *qwenTrendResponseFormat {
-	if model == qwenQueryShapeFlashModel {
-		return &qwenTrendResponseFormat{
-			Type:       "json_schema",
-			JSONSchema: &qwenTrendJSONSchema{Name: CrossScopeContractVersionV1, Strict: true, Schema: qwenCrossScopeSchemaV1},
-		}
+func qwenCrossScopeResponseFormat() *qwenTrendResponseFormat {
+	return &qwenTrendResponseFormat{
+		Type:       "json_schema",
+		JSONSchema: &qwenTrendJSONSchema{Name: CrossScopeContractVersionV1, Strict: true, Schema: qwenCrossScopeSchemaV1},
 	}
-	return &qwenTrendResponseFormat{Type: "json_object"}
 }
 
 func queryShapeResponseContent(payload qwenTrendResponse, field, label string) (string, error) {
@@ -546,6 +709,10 @@ func (provider *QwenIntentProvider) PlanTrendTools(ctx context.Context, query st
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
 		return ToolPlanningTurn{}, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendPlanning, 1200, aimodel.RequireToolCalling, aimodel.RequireNonStreamingText)
+	if profileErr != nil {
+		return ToolPlanningTurn{}, profileErr
+	}
 	messages := []qwenTrendMessage{
 		{Role: "system", Content: IntentPromptV1()},
 		{Role: "user", Content: toolPlanningUserPrompt(query, correction, history, serviceTagsFromContext(ctx))},
@@ -553,14 +720,14 @@ func (provider *QwenIntentProvider) PlanTrendTools(ctx context.Context, query st
 	messages = append(messages, qwenToolHistoryMessages(history)...)
 	requestBody := qwenTrendRequest{
 		EnableThinking: false,
-		MaxTokens:      1200,
+		MaxTokens:      maxTokens,
 		Messages:       messages,
-		Model:          "qwen-plus",
+		Model:          profile.Model,
 		ResultFormat:   "message",
 		Tools:          qwenModelTools(),
 		Temperature:    0,
 	}
-	payload, err := provider.requestTrendTurn(ctx, "plan_trend_tools", requestBody)
+	payload, err := provider.requestTrendTurn(ctx, "plan_trend_tools", profile, requestBody)
 	if err != nil {
 		return ToolPlanningTurn{}, err
 	}
@@ -584,16 +751,20 @@ func (provider *QwenIntentProvider) FinalizeAgent(ctx context.Context, query str
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
 		return FinalAgentTurn{}, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendFinalization, 1200, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText)
+	if profileErr != nil {
+		return FinalAgentTurn{}, profileErr
+	}
 	messages := []qwenTrendMessage{
 		{Role: "system", Content: IntentPromptV1()},
 		{Role: "user", Content: finalDeliveryUserPrompt(query, correction, serviceTagsFromContext(ctx))},
 		{Role: "user", Content: string(marshalToolEvidence(history))},
 	}
-	payload, err := provider.requestTrendTurn(ctx, "finalize_agent", qwenTrendRequest{
+	payload, err := provider.requestTrendTurn(ctx, "finalize_agent", profile, qwenTrendRequest{
 		EnableThinking: false,
-		MaxTokens:      1200,
+		MaxTokens:      maxTokens,
 		Messages:       messages,
-		Model:          "qwen-plus",
+		Model:          profile.Model,
 		ResponseFormat: &qwenTrendResponseFormat{
 			Type:       "json_schema",
 			JSONSchema: &qwenTrendJSONSchema{Name: AgentContractVersionV1, Strict: true, Schema: json.RawMessage(agentSchemaForServiceTags(serviceTagsFromContext(ctx)))},
@@ -621,7 +792,7 @@ func (provider *QwenIntentProvider) FinalizeAgent(ctx context.Context, query str
 	return FinalAgentTurn{Intent: intent, InputTokens: payload.Usage.PromptTokens, OutputTokens: payload.Usage.CompletionTokens}, nil
 }
 
-func (provider *QwenIntentProvider) requestTrendTurn(ctx context.Context, operation string, requestBody qwenTrendRequest) (qwenTrendResponse, error) {
+func (provider *QwenIntentProvider) requestTrendTurn(ctx context.Context, operation string, profile aimodel.Profile, requestBody qwenTrendRequest) (qwenTrendResponse, error) {
 	body, err := json.Marshal(requestBody)
 	if err != nil {
 		return qwenTrendResponse{}, &ContractError{Code: ErrorProviderFailure, Message: "AI 请求未能生成"}
@@ -632,7 +803,7 @@ func (provider *QwenIntentProvider) requestTrendTurn(ctx context.Context, operat
 	}
 	request.Header.Set("Authorization", "Bearer "+provider.apiKey)
 	request.Header.Set("Content-Type", "application/json")
-	response, err := provider.do(ctx, operation, request)
+	response, err := provider.do(ctx, operation, profile, request)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return qwenTrendResponse{}, err
@@ -853,6 +1024,10 @@ func (provider *QwenIntentProvider) ExplainDraftUsage(ctx context.Context, query
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
 		return "", 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendDraftExplanation, 200, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText)
+	if profileErr != nil {
+		return "", 0, 0, profileErr
+	}
 	input, err := json.Marshal(struct {
 		Query   string                  `json:"query"`
 		Context DraftExplanationContext `json:"context"`
@@ -862,12 +1037,12 @@ func (provider *QwenIntentProvider) ExplainDraftUsage(ctx context.Context, query
 	}
 	body, err := json.Marshal(qwenTrendRequest{
 		EnableThinking: false,
-		MaxTokens:      200,
+		MaxTokens:      maxTokens,
 		Messages: []qwenTrendMessage{
 			{Role: "system", Content: intentExplanationPrompt},
 			{Role: "user", Content: string(input)},
 		},
-		Model: "qwen-plus",
+		Model: profile.Model,
 		ResponseFormat: &qwenTrendResponseFormat{
 			Type:       "json_schema",
 			JSONSchema: &qwenTrendJSONSchema{Name: "ai-trend-explanation-v1", Strict: true, Schema: intentExplanationSchema},
@@ -883,7 +1058,7 @@ func (provider *QwenIntentProvider) ExplainDraftUsage(ctx context.Context, query
 	}
 	request.Header.Set("Authorization", "Bearer "+provider.apiKey)
 	request.Header.Set("Content-Type", "application/json")
-	response, err := provider.do(ctx, "explain_draft", request)
+	response, err := provider.do(ctx, "explain_draft", profile, request)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return "", 0, 0, err
@@ -928,19 +1103,23 @@ func (provider *QwenIntentProvider) StreamAssistantMessage(ctx context.Context, 
 	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(replyContext.Query) == "" || emit == nil {
 		return 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
 	}
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendAssistantReply, 1400, aimodel.RequireStreamingText)
+	if profileErr != nil {
+		return 0, 0, profileErr
+	}
 	input, err := json.Marshal(replyContext.SafeForModel())
 	if err != nil {
 		return 0, 0, &ContractError{Code: ErrorProviderFailure, Message: "AI 请求未能生成"}
 	}
 	body, err := json.Marshal(qwenTrendRequest{
 		EnableThinking: false,
-		MaxTokens:      1400,
+		MaxTokens:      maxTokens,
 		Stream:         true,
 		Messages: []qwenTrendMessage{
 			{Role: "system", Content: AgentContextV1() + "\n\n" + assistantReplyPromptForModes(replyContext.ResponseModes)},
 			{Role: "user", Content: string(input)},
 		},
-		Model:       "qwen-plus",
+		Model:       profile.Model,
 		Temperature: 0,
 	})
 	if err != nil {
@@ -953,7 +1132,7 @@ func (provider *QwenIntentProvider) StreamAssistantMessage(ctx context.Context, 
 	request.Header.Set("Authorization", "Bearer "+provider.apiKey)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "text/event-stream")
-	response, err := provider.do(ctx, "assistant_message", request)
+	response, err := provider.do(ctx, "assistant_message", profile, request)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return 0, 0, err

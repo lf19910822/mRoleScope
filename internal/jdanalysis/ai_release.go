@@ -32,7 +32,7 @@ type AIReleaseSummary struct {
 	ChargeNanoRMB          int64
 }
 
-// PublishAIConfiguration advances one fixed qwen-plus candidate through the
+// PublishAIConfiguration advances one profile-bound candidate through the
 // manual, mechanical release boundary. It never judges semantic correctness,
 // review coverage, review tiers, or review verdicts. Publication has no
 // caller-controlled model, prompt, query, body list, pricing or publisher.
@@ -46,19 +46,19 @@ func (repository *Repository) PublishAIConfiguration(ctx context.Context, config
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
-	var model, status string
+	var modelProfileID, status string
 	err = tx.QueryRow(ctx, `
-SELECT model, status::text
+SELECT COALESCE(model_profile_id, ''), status::text
 FROM ai_analysis_configurations
 WHERE id = $1
-FOR UPDATE`, configurationID).Scan(&model, &status)
+FOR UPDATE`, configurationID).Scan(&modelProfileID, &status)
 	if err == pgx.ErrNoRows {
 		return AIReleaseSummary{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
 	if err != nil {
 		return AIReleaseSummary{}, fmt.Errorf("lock AI configuration for publication: %w", err)
 	}
-	if model != "qwen-plus" || status != "candidate" {
+	if modelProfileID == "" || status != "candidate" {
 		return AIReleaseSummary{}, ErrAIReleaseGateFailed
 	}
 	if _, err := tx.Exec(ctx, `
@@ -102,7 +102,11 @@ FOR UPDATE`).Scan(&currentDefaultConfigurationID); err != nil {
 	command, err := tx.Exec(ctx, `
 UPDATE ai_analysis_configurations
 SET status = 'published', published_at = now(), failed_at = NULL, retired_at = NULL, safe_failure_code = NULL
-WHERE id = $1 AND status = 'candidate' AND model = 'qwen-plus'`, configurationID)
+WHERE id = $1
+  AND status = 'candidate'
+  AND model_profile_id IS NOT NULL
+  AND model_profile_version IS NOT NULL
+  AND model_profile_sha256 IS NOT NULL`, configurationID)
 	if err != nil || command.RowsAffected() != 1 {
 		return AIReleaseSummary{}, fmt.Errorf("publish AI configuration: %w", err)
 	}

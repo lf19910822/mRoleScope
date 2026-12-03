@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -56,25 +57,32 @@ func (function aiTrendDebugRunnerFunc) RunDebug(ctx context.Context, query strin
 	return function(ctx, query, emit, sink)
 }
 
-func TestAITrendDebugSelectsClosedQueryShapeComparisonModel(t *testing.T) {
+func (function aiTrendDebugRunnerFunc) ValidateDebugQueryShapeProfile(profileID string) error {
+	if profileID == "flash-v1" {
+		return nil
+	}
+	return fmt.Errorf("unknown profile")
+}
+
+func TestAITrendDebugPassesBoundedQueryShapeProfileToControlledRunner(t *testing.T) {
 	tests := []struct {
-		name       string
-		body       string
-		wantStatus int
-		wantModel  string
-		wantCalls  int
+		name        string
+		body        string
+		wantStatus  int
+		wantProfile string
+		wantCalls   int
 	}{
-		{name: "default plus", body: `{"query":"哪些项目的岗位最多"}`, wantStatus: http.StatusOK, wantModel: "qwen-plus", wantCalls: 1},
-		{name: "flash", body: `{"query":"哪些项目的岗位最多","query_shape_model":"qwen3.7-flash"}`, wantStatus: http.StatusOK, wantModel: "qwen3.7-flash", wantCalls: 1},
-		{name: "unknown model", body: `{"query":"哪些项目的岗位最多","query_shape_model":"arbitrary-model"}`, wantStatus: http.StatusBadRequest, wantCalls: 0},
+		{name: "default binding", body: `{"query":"哪些项目的岗位最多"}`, wantStatus: http.StatusOK, wantProfile: "", wantCalls: 1},
+		{name: "controlled profile", body: `{"query":"哪些项目的岗位最多","query_shape_profile":"flash-v1"}`, wantStatus: http.StatusOK, wantProfile: "flash-v1", wantCalls: 1},
+		{name: "oversized profile", body: `{"query":"哪些项目的岗位最多","query_shape_profile":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}`, wantStatus: http.StatusBadRequest, wantCalls: 0},
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
 			calls := 0
 			runner := aiTrendDebugRunnerFunc(func(ctx context.Context, _ string, _ func(aitrend.StreamEvent) error, _ aitrend.DebugTraceSink) error {
 				calls++
-				if got := aitrend.QueryShapeModelFromContext(ctx); got != testCase.wantModel {
-					t.Fatalf("query-shape model=%q want=%q", got, testCase.wantModel)
+				if got := aitrend.QueryShapeProfileFromContext(ctx); got != testCase.wantProfile {
+					t.Fatalf("query-shape profile=%q want=%q", got, testCase.wantProfile)
 				}
 				return nil
 			})
@@ -235,11 +243,17 @@ func TestAITrendDraftStreamsNDJSONOperationEvents(t *testing.T) {
 
 func TestAITrendDraftRejectsUnknownInput(t *testing.T) {
 	router := New(nil, aiTrendRunnerFunc(func(context.Context, string, func(aitrend.StreamEvent) error) error { return nil }))
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/job-trends/ai-draft", strings.NewReader(`{"query":"x","raw":"secret"}`))
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d", response.Code)
+	for _, body := range []string{
+		`{"query":"x","raw":"secret"}`,
+		`{"query":"x","query_shape_profile":"flash-v1"}`,
+		`{"query":"x","model":"qwen3.7-flash"}`,
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/job-trends/ai-draft", strings.NewReader(body))
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("body=%s status=%d", body, response.Code)
+		}
 	}
 }
 

@@ -1486,7 +1486,7 @@ func TestTrendRunnerDebugRecordsBoundedQueryShapeRouteWithoutToolOperation(t *te
 	collector := &debugEventCollector{}
 	runner.Debug = collector
 	var events []StreamEvent
-	comparisonContext, err := WithQueryShapeModel(context.Background(), qwenQueryShapeFlashModel)
+	comparisonContext, err := WithQueryShapeProfile(context.Background(), "flash-v1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1515,8 +1515,8 @@ func TestTrendRunnerDebugRecordsBoundedQueryShapeRouteWithoutToolOperation(t *te
 	}
 	forbidden := []string{"后台", "主要用了哪些技术", `"backend"`, "SQL", "prompt", "evidence"}
 	for _, event := range shapeEvents {
-		if event.QueryShapeModel != qwenQueryShapeFlashModel {
-			t.Fatalf("query-shape debug model=%q want=%q", event.QueryShapeModel, qwenQueryShapeFlashModel)
+		if event.QueryShapeProfile != "" {
+			t.Fatalf("fake provider unexpectedly reported query-shape profile=%q", event.QueryShapeProfile)
 		}
 		data, err := json.Marshal(event)
 		if err != nil {
@@ -2147,7 +2147,7 @@ func TestQwenIntentProviderDecodesStructuredResponseWithoutLeakingProviderBody(t
 		_ = json.NewEncoder(writer).Encode(response)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	content, err := provider.AnalyzeIntent(context.Background(), "哪些数据库", nil)
 	if err != nil {
 		t.Fatalf("AnalyzeIntent() error = %v", err)
@@ -2186,7 +2186,7 @@ func TestQwenIntentProviderGeneratesBoundedDraftExplanation(t *testing.T) {
 		_ = json.NewEncoder(writer).Encode(response)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	explanation, inputTokens, outputTokens, err := provider.ExplainDraftUsage(context.Background(), "哪些项目的岗位最多？", DraftExplanationContext{
 		Dimension: DimensionProject,
 		Metric:    MetricAverageDailyActiveJobs,

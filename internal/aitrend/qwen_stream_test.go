@@ -29,7 +29,7 @@ func TestQwenProviderStreamsAssistantMessageDeltasAndUsage(t *testing.T) {
 		_, _ = writer.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	var chunks []string
 	inputTokens, outputTokens, err := provider.StreamAssistantMessage(context.Background(), AssistantReplyContext{Query: "你好", ResponseModes: []ResponseMode{ResponseModeGuidance}}, func(chunk string) error {
 		chunks = append(chunks, chunk)
@@ -58,7 +58,7 @@ func TestQwenProviderTrendReplyPromptOmitsGuidanceExamples(t *testing.T) {
 		_, _ = writer.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	if _, _, err := provider.StreamAssistantMessage(context.Background(), AssistantReplyContext{Query: "哪些项目的岗位最多？", ResponseModes: []ResponseMode{ResponseModeTrend}}, func(string) error { return nil }); err != nil {
 		t.Fatalf("trend stream error = %v", err)
 	}
@@ -70,7 +70,7 @@ func TestQwenProviderStopsStreamingWhenConsumerStops(t *testing.T) {
 		_, _ = writer.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"第一段\"}}]}\n\n"))
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	sentinel := errors.New("consumer stopped")
 	_, _, err := provider.StreamAssistantMessage(context.Background(), AssistantReplyContext{Query: "你好", ResponseModes: []ResponseMode{ResponseModeGuidance}}, func(string) error { return sentinel })
 	if !errors.Is(err, sentinel) {
@@ -83,7 +83,7 @@ func TestQwenProviderClassifiesStreamUpstreamFailure(t *testing.T) {
 		http.Error(writer, "upstream unavailable", http.StatusBadGateway)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	_, _, err := provider.StreamAssistantMessage(context.Background(), AssistantReplyContext{Query: "你好", ResponseModes: []ResponseMode{ResponseModeGuidance}}, func(string) error { return nil })
 	if err == nil {
 		t.Fatal("stream upstream failure was accepted")

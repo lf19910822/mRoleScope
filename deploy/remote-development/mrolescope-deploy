@@ -456,6 +456,9 @@ previous_web_edge=$(read_current_web_edge || true)
 phase="start-database"
 compose up -d --wait --wait-timeout 60 postgres
 
+phase="validate-model-profiles"
+compose --profile ai-model-profile-preflight run --rm --no-deps ai-model-profile-preflight
+
 phase="migrate-database"
 recover_known_dirty_migration
 compose run --rm migrate

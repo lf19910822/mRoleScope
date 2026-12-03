@@ -13,15 +13,18 @@ import (
 // intentionally explicit so a report cannot silently compare incompatible
 // prompts, tools, snapshots, or scorers.
 type VersionInput struct {
-	RunID             string `json:"run_id"`
-	Model             string `json:"model"`
-	Provider          string `json:"provider"`
-	PromptVersion     string `json:"prompt_version"`
-	ToolSchemaVersion string `json:"tool_schema_version"`
-	SnapshotVersion   string `json:"snapshot_version"`
-	CodeRevision      string `json:"code_revision"`
-	CasesVersion      string `json:"cases_version"`
-	ScorerVersion     string `json:"scorer_version"`
+	RunID               string `json:"run_id"`
+	Model               string `json:"model"`
+	Provider            string `json:"provider"`
+	ModelProfileID      string `json:"model_profile_id,omitempty"`
+	ModelProfileVersion string `json:"model_profile_version,omitempty"`
+	ModelProfileSHA256  string `json:"model_profile_sha256,omitempty"`
+	PromptVersion       string `json:"prompt_version"`
+	ToolSchemaVersion   string `json:"tool_schema_version"`
+	SnapshotVersion     string `json:"snapshot_version"`
+	CodeRevision        string `json:"code_revision"`
+	CasesVersion        string `json:"cases_version"`
+	ScorerVersion       string `json:"scorer_version"`
 }
 
 // EvaluationVersion is immutable after construction. The ID is a digest of
@@ -62,7 +65,25 @@ func validateVersionInput(input VersionInput) error {
 			return fmt.Errorf("evaluation version %s is empty", field.name)
 		}
 	}
+	profileFields := []string{strings.TrimSpace(input.ModelProfileID), strings.TrimSpace(input.ModelProfileVersion), strings.TrimSpace(input.ModelProfileSHA256)}
+	emptyProfiles := profileFields[0] == "" && profileFields[1] == "" && profileFields[2] == ""
+	completeProfiles := profileFields[0] != "" && profileFields[1] != "" && validSHA256(profileFields[2])
+	if !emptyProfiles && !completeProfiles {
+		return fmt.Errorf("evaluation version model profile identity is incomplete")
+	}
 	return nil
+}
+
+func validSHA256(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, character := range value {
+		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (version EvaluationVersion) ID() string { return version.id }

@@ -31,7 +31,7 @@ fi
 grep -Fq 'qwenBeijingWorkspaceCompatibleSuffix = ".cn-beijing.maas.aliyuncs.com"' "$qwen_client" \
   || die 'Qwen client must use the fixed Beijing Workspace endpoint suffix'
 
-grep -Fqx "  || die 'usage: mrolescope-ai-analysis <prepare-trial|prepare-output-audit-diagnostic|run-plus-trial|run-plus-output-audit-diagnostic|expand-plus|publish-plus|review-plus|audit-plus-contract|audit-status|status|logs>'" "$helper" \
+grep -Fqx "  || die 'usage: mrolescope-ai-analysis <prepare-trial|prepare-output-audit-diagnostic|run-trial|run-output-audit-diagnostic|expand|publish|review|audit-contract|audit-status|status|logs>'" "$helper" \
   || die 'AI helper must expose only fixed AI lifecycle operations'
 grep -Fqx "readonly QWEN_WORKSPACE_ID_PATTERN='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'" "$helper" \
   || die 'AI helper must define the reviewed Workspace ID format'
@@ -42,44 +42,44 @@ grep -Fqx '  [[ "$workspace_id" =~ $QWEN_WORKSPACE_ID_PATTERN ]] || die '\''AI m
 grep -Fqx '  [[ "${SUDO_USER:-}" == "$AUDIT_OPERATOR" ]] || die '\''AI output audit is restricted to FAN direct terminal'\''' "$helper" \
   || die 'AI helper must require the approved FAN operator for raw-output audit'
 [[ "$(grep -Fc '    require_audit_operator' "$helper")" -eq 1 ]] \
-  || die 'the Plus terminal audit operation must require the approved FAN operator'
-for action in prepare-trial prepare-output-audit-diagnostic run-plus-trial run-plus-output-audit-diagnostic expand-plus publish-plus review-plus audit-plus-contract audit-status status; do
+  || die 'the terminal audit operation must require the approved FAN operator'
+for action in prepare-trial prepare-output-audit-diagnostic run-trial run-output-audit-diagnostic expand publish review audit-contract audit-status status; do
   grep -Fqx "  ${action})" "$helper" \
     || die "AI helper must allowlist ${action}"
 done
 grep -Fqx "if [[ \"\$1\" == 'logs' ]]; then" "$helper" \
   || die 'AI helper must handle logs as a fixed journal-only operation'
-for service in ai-trial-prepare ai-plus-trial ai-plus-expand ai-plus-publish ai-status; do
+for service in ai-trial-prepare ai-trial ai-expand ai-publish ai-status; do
   grep -Fqx "    compose --profile ai-analysis run --rm --no-deps ${service}" "$helper" \
     || die "AI helper must invoke only fixed ${service} Compose service"
 done
 
 grep -Fqx '    compose --profile ai-output-audit-diagnostic run --rm --no-deps ai-output-audit-diagnostic-prepare' "$helper" \
   || die 'AI helper must invoke only the fixed diagnostic preparation service'
-grep -Fqx '    compose --profile ai-output-audit-diagnostic run --rm --no-deps ai-plus-output-audit-diagnostic' "$helper" \
+grep -Fqx '    compose --profile ai-output-audit-diagnostic run --rm --no-deps ai-output-audit-diagnostic' "$helper" \
   || die 'AI helper must invoke only the fixed five-body diagnostic caller'
 grep -Fqx '    compose --profile ai-output-audit run --rm --no-deps ai-output-audit-status' "$helper" \
   || die 'AI helper must invoke only the fixed text-free output-audit status reader'
-grep -Fqx '    compose --profile ai-review run --rm --no-deps ai-plus-review' "$helper" \
-  || die 'AI helper must invoke the terminal Plus review through its compose shell function'
-grep -Fqx '    compose --profile ai-output-audit run --rm --no-deps ai-plus-contract-audit' "$helper" \
-  || die 'AI helper must invoke the terminal Plus audit through its compose shell function'
+grep -Fqx '    compose --profile ai-review run --rm --no-deps ai-review' "$helper" \
+  || die 'AI helper must invoke the terminal review through its compose shell function'
+grep -Fqx '    compose --profile ai-output-audit run --rm --no-deps ai-contract-audit' "$helper" \
+  || die 'AI helper must invoke the terminal audit through its compose shell function'
 if grep -Fq 'exec compose' "$helper"; then
   die 'AI helper must not exec the compose shell function'
 fi
 
-for operation in prepare-ai-trial run-ai-plus-trial expand-ai-plus publish-ai-plus ai-status ai-logs; do
+for operation in prepare-ai-trial run-ai-trial expand-ai publish-ai ai-status ai-logs; do
   grep -Fqx "  ${operation})" "$operations" \
     || die "operations helper must allowlist ${operation}"
   grep -Fqx "          - ${operation}" "$workflow" \
     || die "workflow must expose fixed ${operation} choice"
 done
-for review_action in review-plus audit-plus-contract audit-status prepare-output-audit-diagnostic run-plus-output-audit-diagnostic; do
-  if grep -Fq "$review_action" "$operations" || grep -Fq "$review_action" "$workflow"; then
+for review_action in review audit-contract audit-status prepare-output-audit-diagnostic run-output-audit-diagnostic; do
+  if grep -Fqx "  ${review_action})" "$operations" || grep -Fqx "          - ${review_action}" "$workflow"; then
     die "terminal-only ${review_action} must not be exposed through operations or GitHub Actions"
   fi
 done
-for confirmation in PREPARE_AI_TRIAL RUN_AI_PLUS_TRIAL EXPAND_AI_PLUS PUBLISH_AI_PLUS; do
+for confirmation in PREPARE_AI_TRIAL RUN_AI_TRIAL EXPAND_AI PUBLISH_AI; do
   grep -Fqx "              expected='${confirmation}'" "$workflow" \
     || die "workflow must require ${confirmation} confirmation"
 done
@@ -116,15 +116,15 @@ check_ai_systemd_unit() {
 }
 
 check_ai_systemd_unit mrolescope-ai-trial-prepare prepare-trial AI_TRIAL_PREPARE_SERVICE_DESTINATION 'ReadWritePaths=/var/lib/mrolescope/releases'
-check_ai_systemd_unit mrolescope-ai-plus-trial run-plus-trial AI_PLUS_TRIAL_SERVICE_DESTINATION 'ReadWritePaths=/var/lib/mrolescope/releases /var/lib/mrolescope/ai-output-audit'
-check_ai_systemd_unit mrolescope-ai-plus-expand expand-plus AI_PLUS_EXPAND_SERVICE_DESTINATION 'ReadWritePaths=/var/lib/mrolescope/releases'
-check_ai_systemd_unit mrolescope-ai-plus-publish publish-plus AI_PLUS_PUBLISH_SERVICE_DESTINATION 'ReadWritePaths=/var/lib/mrolescope/releases'
+check_ai_systemd_unit mrolescope-ai-trial run-trial AI_TRIAL_SERVICE_DESTINATION 'ReadWritePaths=/var/lib/mrolescope/releases /var/lib/mrolescope/ai-output-audit'
+check_ai_systemd_unit mrolescope-ai-expand expand AI_EXPAND_SERVICE_DESTINATION 'ReadWritePaths=/var/lib/mrolescope/releases'
+check_ai_systemd_unit mrolescope-ai-publish publish AI_PUBLISH_SERVICE_DESTINATION 'ReadWritePaths=/var/lib/mrolescope/releases'
 [[ ! -e "$unit_directory/mrolescope-ai-flash-trial.service" ]] \
   || die 'a future Flash trial systemd unit must not be shipped'
-grep -Fqx 'systemctl disable --now mrolescope-ai-flash-trial.service >/dev/null 2>&1 || true' "$bootstrap" \
+grep -Fq 'mrolescope-ai-plus-trial.service' "$bootstrap" \
+  || die 'bootstrap must retire the obsolete Plus trial unit without touching history'
+grep -Fqx '  mrolescope-ai-flash-trial.service; do' "$bootstrap" \
   || die 'bootstrap must retire the obsolete Flash trial unit without touching history'
-grep -Fqx 'rm -f /etc/systemd/system/mrolescope-ai-flash-trial.service' "$bootstrap" \
-  || die 'bootstrap must remove only the obsolete Flash trial unit definition'
 
 grep -Fqx "readonly OUTPUT_AUDIT_DIR='/var/lib/mrolescope/ai-output-audit'" "$bootstrap" \
   || die 'bootstrap must define the root-only AI output audit directory'
@@ -157,7 +157,7 @@ grep -Fqx '      MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
 grep -Fqx '      MROLESCOPE_QWEN_API_KEY: ${MROLESCOPE_QWEN_API_KEY:-}' <<<"$api_block" \
   || die 'api must receive the Qwen key for trend intent analysis'
 
-for service in ai-trial-prepare ai-plus-expand ai-plus-publish ai-status; do
+for service in ai-trial-prepare ai-expand ai-publish ai-status; do
   block=$(service_block "$service")
   [[ -n "$block" ]] || die "${service} Compose service was not found"
   grep -Fqx '    profiles: [ai-analysis]' <<<"$block" \
@@ -185,7 +185,7 @@ if grep -Eq '^[[:space:]]+(COS_|ports:|volumes:)|^[[:space:]]+networks:.*edge|MR
   die 'diagnostic preparation must not receive a provider key, COS, edge-network, ports, or volumes'
 fi
 
-for service in ai-plus-trial; do
+for service in ai-trial; do
   block=$(service_block "$service")
   [[ -n "$block" ]] || die "${service} Compose service was not found"
   grep -Fqx '    profiles: [ai-analysis]' <<<"$block" \
@@ -207,11 +207,11 @@ for service in ai-plus-trial; do
   fi
 done
 
-block=$(service_block ai-plus-output-audit-diagnostic)
-[[ -n "$block" ]] || die 'ai-plus-output-audit-diagnostic Compose service was not found'
+block=$(service_block ai-output-audit-diagnostic)
+[[ -n "$block" ]] || die 'ai-output-audit-diagnostic Compose service was not found'
 grep -Fqx '    profiles: [ai-output-audit-diagnostic]' <<<"$block" \
   || die 'five-body diagnostic caller must use only the dedicated profile'
-grep -Fqx '    command: ["analyze-ai", "run-plus-output-audit-diagnostic"]' <<<"$block" \
+grep -Fqx '    command: ["analyze-ai", "run-output-audit-diagnostic"]' <<<"$block" \
   || die 'five-body diagnostic caller must use only its fixed worker command'
 grep -Fqx '    networks: [backend, ai-edge]' <<<"$block" \
   || die 'five-body diagnostic caller must use only backend and the dedicated provider egress network'
@@ -227,7 +227,7 @@ if grep -Eq '^[[:space:]]+(COS_|ports:)' <<<"$block"; then
   die 'five-body diagnostic caller must not receive COS or a host port'
 fi
 
-for service in ai-plus-review; do
+for service in ai-review; do
   block=$(service_block "$service")
   [[ -n "$block" ]] || die "${service} Compose service was not found"
   grep -Fqx '    profiles: [ai-review]' <<<"$block" \
@@ -246,12 +246,12 @@ for service in ai-plus-review; do
 done
 
 check_output_audit_terminal() {
-  local service="$1" model="$2" block
+  local service="$1" block
   block=$(service_block "$service")
   [[ -n "$block" ]] || die "${service} service was not found"
   grep -Fqx '    profiles: [ai-output-audit]' <<<"$block" \
     || die "${service} must use the AI-output-audit profile"
-  grep -Fqx "    command: [\"audit-ai\", \"${model}\"]" <<<"$block" \
+  grep -Fqx '    command: ["audit-ai"]' <<<"$block" \
     || die "${service} must run only its fixed audit worker command"
   grep -Fqx '    networks: [backend]' <<<"$block" \
     || die "${service} must use only the internal backend network"
@@ -270,13 +270,13 @@ check_output_audit_terminal() {
   fi
 }
 
-check_output_audit_terminal ai-plus-contract-audit plus
+check_output_audit_terminal ai-contract-audit
 
-# Future execution assets are Plus-only. Bootstrap's two explicit retirement
-# commands above are intentionally the only Flash references in this check.
+# Runtime selection is profile-bound. Bootstrap's retirement loop is the only
+# acceptable model-name reference in these assets.
 for path in "$helper" "$operations" "$workflow" "$compose_file"; do
-  if grep -Eiq 'flash' "$path"; then
-    die "future AI execution asset must not expose Flash: ${path}"
+  if grep -Eiq 'qwen[-_ ]?(plus|flash)' "$path"; then
+    die "future AI execution asset must not expose a fixed model: ${path}"
   fi
 done
 

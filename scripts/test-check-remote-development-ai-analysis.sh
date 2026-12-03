@@ -21,13 +21,13 @@ cp "$source_dir/bootstrap.sh" "$copied_dir/bootstrap.sh"
 cp "$source_dir/compose.yaml" "$copied_dir/compose.yaml"
 for unit in \
   mrolescope-ai-trial-prepare.service \
-  mrolescope-ai-plus-trial.service \
-  mrolescope-ai-plus-expand.service \
-  mrolescope-ai-plus-publish.service; do
+  mrolescope-ai-trial.service \
+  mrolescope-ai-expand.service \
+  mrolescope-ai-publish.service; do
   cp "$source_dir/$unit" "$copied_dir/$unit"
 done
 
-sed -i "/download_asset 'deploy\/remote-development\/mrolescope-ai-plus-trial.service'/d" \
+sed -i "/download_asset 'deploy\/remote-development\/mrolescope-ai-trial.service'/d" \
   "$copied_dir/bootstrap.sh"
 
 if bash "$checker" \
@@ -37,7 +37,7 @@ if bash "$checker" \
   "$copied_dir/bootstrap.sh" \
   "$source_dir/compose.yaml" >"$temporary_dir/checker.log" 2>&1; then
   cat "$temporary_dir/checker.log" >&2
-  printf '%s\n' 'AI deployment checker accepted a bootstrap without the Plus trial unit download.' >&2
+  printf '%s\n' 'AI deployment checker accepted a bootstrap without the profile trial unit download.' >&2
   exit 1
 fi
 
@@ -115,7 +115,7 @@ if bash "$checker" \
 fi
 
 cp "$source_dir/compose.yaml" "$copied_dir/no-review-tty-compose.yaml"
-sed -i '/^  ai-plus-review:/,/^  ai-plus-contract-audit:/ {
+sed -i '/^  ai-review:/,/^  ai-contract-audit:/ {
 /^    tty: true$/d
 }' "$copied_dir/no-review-tty-compose.yaml"
 
@@ -130,22 +130,22 @@ if bash "$checker" \
   exit 1
 fi
 
-cp "$source_dir/compose.yaml" "$copied_dir/flash-compose.yaml"
-printf '%s\n' '# qwen-flash must never be reintroduced as a future execution path' >>"$copied_dir/flash-compose.yaml"
+cp "$source_dir/compose.yaml" "$copied_dir/fixed-model-compose.yaml"
+printf '%s\n' '# qwen-flash must never be reintroduced as a fixed execution path' >>"$copied_dir/fixed-model-compose.yaml"
 
 if bash "$checker" \
   "$source_dir/mrolescope-ai-analysis" \
   "$source_dir/mrolescope-operations" \
   "$repository_root/.github/workflows/remote-development-operations.yml" \
   "$source_dir/bootstrap.sh" \
-  "$copied_dir/flash-compose.yaml" >"$temporary_dir/flash-compose.log" 2>&1; then
-  cat "$temporary_dir/flash-compose.log" >&2
-  printf '%s\n' 'AI deployment checker accepted a future Flash Compose path.' >&2
+  "$copied_dir/fixed-model-compose.yaml" >"$temporary_dir/fixed-model-compose.log" 2>&1; then
+  cat "$temporary_dir/fixed-model-compose.log" >&2
+  printf '%s\n' 'AI deployment checker accepted a fixed-model Compose path.' >&2
   exit 1
 fi
 
 cp "$source_dir/mrolescope-operations" "$copied_dir/review-leaking-operations"
-printf '%s\n' '# review-plus' >>"$copied_dir/review-leaking-operations"
+printf '%s\n' '  review)' >>"$copied_dir/review-leaking-operations"
 
 if bash "$checker" \
   "$source_dir/mrolescope-ai-analysis" \
@@ -159,7 +159,7 @@ if bash "$checker" \
 fi
 
 cp "$source_dir/compose.yaml" "$copied_dir/no-output-audit-diagnostic-compose.yaml"
-sed -i '/^  ai-plus-output-audit-diagnostic:/,/^  ai-plus-trial:/ { /^  ai-plus-trial:/!d; }' \
+sed -i '/^  ai-output-audit-diagnostic:/,/^  ai-trial:/ { /^  ai-trial:/!d; }' \
   "$copied_dir/no-output-audit-diagnostic-compose.yaml"
 
 if bash "$checker" \
@@ -177,7 +177,7 @@ fi
 # therefore looks for an external executable named compose and breaks the
 # direct-TTY audit path before it can display a captured response.
 cp "$source_dir/mrolescope-ai-analysis" "$copied_dir/exec-compose-audit-helper"
-sed -i 's|^    compose --profile ai-output-audit run --rm --no-deps ai-plus-contract-audit$|    exec compose --profile ai-output-audit run --rm --no-deps ai-plus-contract-audit|' \
+sed -i 's|^    compose --profile ai-output-audit run --rm --no-deps ai-contract-audit$|    exec compose --profile ai-output-audit run --rm --no-deps ai-contract-audit|' \
   "$copied_dir/exec-compose-audit-helper"
 
 if bash "$checker" \

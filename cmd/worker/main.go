@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"mrolescope/internal/aimodel"
+	"mrolescope/internal/aitrend"
 	"mrolescope/internal/collector"
 	"mrolescope/internal/config"
 	"mrolescope/internal/jdanalysis"
@@ -31,6 +33,9 @@ func main() {
 			return
 		case "analyze-ai":
 			runAIAnalysis(arguments[1:])
+			return
+		case "validate-ai-model-profiles":
+			runAIModelProfilePreflight(arguments[1:])
 			return
 		case "review-ai":
 			runAIReview(arguments[1:])
@@ -89,12 +94,12 @@ type aiAnalysisOperation string
 const aiOutputAuditRoot = "/var/lib/mrolescope/ai-output-audit"
 
 const (
-	aiAnalysisOperationExpandPlus                   aiAnalysisOperation = "expand-plus"
+	aiAnalysisOperationExpand                       aiAnalysisOperation = "expand"
 	aiAnalysisOperationPrepareOutputAuditDiagnostic aiAnalysisOperation = "prepare-output-audit-diagnostic"
 	aiAnalysisOperationPrepareTrial                 aiAnalysisOperation = "prepare-trial"
-	aiAnalysisOperationPublishPlus                  aiAnalysisOperation = "publish-plus"
-	aiAnalysisOperationRunPlusOutputAuditDiagnostic aiAnalysisOperation = "run-plus-output-audit-diagnostic"
-	aiAnalysisOperationRunPlusTrial                 aiAnalysisOperation = "run-plus-trial"
+	aiAnalysisOperationPublish                      aiAnalysisOperation = "publish"
+	aiAnalysisOperationRunOutputAuditDiagnostic     aiAnalysisOperation = "run-output-audit-diagnostic"
+	aiAnalysisOperationRunTrial                     aiAnalysisOperation = "run-trial"
 	aiAnalysisOperationStatus                       aiAnalysisOperation = "status"
 )
 
@@ -108,10 +113,10 @@ func parseAIAnalysisOperation(arguments []string) (aiAnalysisOperation, error) {
 	switch aiAnalysisOperation(arguments[0]) {
 	case aiAnalysisOperationPrepareOutputAuditDiagnostic,
 		aiAnalysisOperationPrepareTrial,
-		aiAnalysisOperationRunPlusOutputAuditDiagnostic,
-		aiAnalysisOperationRunPlusTrial,
-		aiAnalysisOperationExpandPlus,
-		aiAnalysisOperationPublishPlus,
+		aiAnalysisOperationRunOutputAuditDiagnostic,
+		aiAnalysisOperationRunTrial,
+		aiAnalysisOperationExpand,
+		aiAnalysisOperationPublish,
 		aiAnalysisOperationStatus:
 		return aiAnalysisOperation(arguments[0]), nil
 	default:
@@ -142,6 +147,11 @@ func runAIAnalysis(arguments []string) {
 		slog.Error("invalid AI analysis configuration")
 		os.Exit(1)
 	}
+	modelProfile, err := workerJDAnalysisModelProfile(cfg)
+	if err != nil {
+		slog.Error("AI model profile configuration is invalid")
+		os.Exit(1)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.SyncTimeout)
 	defer cancel()
 	repository, err := jdanalysis.NewRepository(ctx, cfg.DatabaseURL)
@@ -153,50 +163,50 @@ func runAIAnalysis(arguments []string) {
 
 	switch operation {
 	case aiAnalysisOperationPrepareOutputAuditDiagnostic:
-		prepared, err := repository.PrepareControlledAIOutputAuditDiagnostic(ctx, workspaceID)
+		prepared, err := repository.PrepareControlledAIOutputAuditDiagnosticForProfile(ctx, workspaceID, modelProfile)
 		if err != nil {
 			slog.Error(jdanalysis.SafeOperationMessage(err))
 			os.Exit(1)
 		}
 		slog.Info("controlled AI output-audit diagnostic prepared",
-			"plus_configuration_id", prepared.Plus.ID,
-			"plus_queued", prepared.PlusQueued,
+			"configuration_id", prepared.Configuration.ID,
+			"queued", prepared.Queued,
 			"reused", prepared.Reused,
 		)
 	case aiAnalysisOperationPrepareTrial:
-		prepared, err := repository.PrepareControlledAITrial(ctx, workspaceID)
+		prepared, err := repository.PrepareControlledAITrialForProfile(ctx, workspaceID, modelProfile)
 		if err != nil {
 			slog.Error(jdanalysis.SafeOperationMessage(err))
 			os.Exit(1)
 		}
 		slog.Info("controlled AI trial prepared",
-			"plus_configuration_id", prepared.Plus.ID,
+			"configuration_id", prepared.Configuration.ID,
 			"budget_group_id", prepared.BudgetGroupID,
-			"plus_queued", prepared.PlusQueued,
+			"queued", prepared.Queued,
 			"reused", prepared.Reused,
 		)
-	case aiAnalysisOperationRunPlusTrial:
-		runControlledAIPlusTrial(ctx, repository, workspaceID)
-	case aiAnalysisOperationRunPlusOutputAuditDiagnostic:
-		runControlledAIOutputAuditDiagnostic(ctx, repository, workspaceID)
-	case aiAnalysisOperationExpandPlus:
-		configurationID, err := repository.ControlledAIPlusTrialConfigurationID(ctx, workspaceID)
+	case aiAnalysisOperationRunTrial:
+		runControlledAITrial(ctx, repository, workspaceID, modelProfile)
+	case aiAnalysisOperationRunOutputAuditDiagnostic:
+		runControlledAIOutputAuditDiagnostic(ctx, repository, workspaceID, modelProfile)
+	case aiAnalysisOperationExpand:
+		configurationID, err := repository.ControlledAITrialConfigurationIDForProfile(ctx, workspaceID, modelProfile)
 		if err != nil {
 			slog.Error(jdanalysis.SafeOperationMessage(err))
 			os.Exit(1)
 		}
-		summary, err := repository.ExpandAIPlusCandidate(ctx, configurationID)
+		summary, err := repository.ExpandAIConfiguration(ctx, configurationID)
 		if err != nil {
 			slog.Error(jdanalysis.SafeOperationMessage(err), "configuration_id", configurationID)
 			os.Exit(1)
 		}
-		slog.Info("controlled AI Plus expansion completed",
+		slog.Info("controlled AI profile expansion completed",
 			"configuration_id", summary.AIConfigurationID,
 			"existing_expansion_work", summary.ExistingExpansionWorkCount,
 			"queued", summary.Queued,
 		)
-	case aiAnalysisOperationPublishPlus:
-		configurationID, err := repository.ControlledAIPlusTrialConfigurationID(ctx, workspaceID)
+	case aiAnalysisOperationPublish:
+		configurationID, err := repository.ControlledAITrialConfigurationIDForProfile(ctx, workspaceID, modelProfile)
 		if err != nil {
 			slog.Error(jdanalysis.SafeOperationMessage(err))
 			os.Exit(1)
@@ -206,7 +216,7 @@ func runAIAnalysis(arguments []string) {
 			slog.Error(jdanalysis.SafeOperationMessage(err), "configuration_id", configurationID)
 			os.Exit(1)
 		}
-		slog.Info("controlled AI Plus configuration published",
+		slog.Info("controlled AI profile configuration published",
 			"configuration_id", summary.AIConfigurationID,
 			"trial_body_count", summary.TrialBodyCount,
 			"total_work_count", summary.TotalWorkCount,
@@ -220,31 +230,59 @@ func runAIAnalysis(arguments []string) {
 			"publisher", summary.Publisher,
 		)
 	case aiAnalysisOperationStatus:
-		runControlledAITrialStatus(ctx, repository, workspaceID)
+		runControlledAITrialStatus(ctx, repository, workspaceID, modelProfile)
 	}
 }
 
-// parseAIReviewModel exposes only the current Plus trial to the direct CVM
-// review session. It deliberately does not accept a configuration ID, artifact
-// ID, reviewer, SQL statement, body ID, model identifier, or free-form input.
-func parseAIReviewModel(arguments []string) (string, error) {
-	if len(arguments) != 1 {
-		return "", fmt.Errorf("review-ai accepts exactly one fixed trial arm")
+func workerJDAnalysisModelProfile(cfg config.Config) (aimodel.Profile, error) {
+	registry, err := cfg.AIModelRegistry()
+	if err != nil {
+		return aimodel.Profile{}, err
 	}
-	switch arguments[0] {
-	case "plus":
-		return "qwen-plus", nil
-	default:
-		return "", fmt.Errorf("review-ai trial arm is not allowlisted")
+	return jdanalysis.ResolveJDAnalysisModelProfile(registry)
+}
+
+// runAIModelProfilePreflight validates all API and Worker role bindings from
+// the exact root-owned Compose environment without opening a database or
+// constructing a provider request.
+func runAIModelProfilePreflight(arguments []string) {
+	if len(arguments) != 0 {
+		fmt.Fprintln(os.Stderr, "AI model profile preflight accepts no arguments")
+		os.Exit(2)
 	}
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "AI model profile configuration is invalid")
+		os.Exit(1)
+	}
+	registry, err := cfg.AIModelRegistry()
+	if err == nil {
+		err = aitrend.ValidateTrendModelRegistry(registry)
+	}
+	if err == nil {
+		_, err = jdanalysis.ResolveJDAnalysisModelProfile(registry)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "AI model profile configuration is invalid")
+		os.Exit(1)
+	}
+	fmt.Fprintln(os.Stdout, "AI model profile registry is valid")
+}
+
+// parseAIReviewArguments rejects model and configuration selectors. The
+// Worker resolves the single approved jd-analysis role at startup.
+func parseAIReviewArguments(arguments []string) error {
+	if len(arguments) != 0 {
+		return fmt.Errorf("review-ai accepts no arguments")
+	}
+	return nil
 }
 
 // runAIReview is intentionally separate from runAIAnalysis: it writes JD
 // text only to the directly attached CVM terminal and never through slog,
 // systemd, GitHub Actions, or a status operation.
 func runAIReview(arguments []string) {
-	model, err := parseAIReviewModel(arguments)
-	if err != nil {
+	if err := parseAIReviewArguments(arguments); err != nil {
 		fmt.Fprintln(os.Stderr, "AI review operation is not allowlisted")
 		os.Exit(2)
 	}
@@ -258,6 +296,11 @@ func runAIReview(arguments []string) {
 		fmt.Fprintln(os.Stderr, "AI review configuration is unavailable")
 		os.Exit(1)
 	}
+	modelProfile, err := workerJDAnalysisModelProfile(cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "AI review model profile is unavailable")
+		os.Exit(1)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.SyncTimeout)
 	defer cancel()
 	repository, err := jdanalysis.NewRepository(ctx, cfg.DatabaseURL)
@@ -266,57 +309,54 @@ func runAIReview(arguments []string) {
 		os.Exit(1)
 	}
 	defer repository.Close()
-	if model != "qwen-plus" {
-		fmt.Fprintln(os.Stderr, "AI review operation is not allowlisted")
-		os.Exit(2)
-	}
-	configurationID, err := repository.ControlledAIPlusTrialConfigurationID(ctx, workspaceID)
+	configurationID, err := repository.ControlledAITrialConfigurationIDForProfile(ctx, workspaceID, modelProfile)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "AI review candidate is unavailable")
 		os.Exit(1)
 	}
-	if _, err := jdanalysis.RunControlledAIReviewSession(ctx, repository, configurationID, model, os.Stdin, os.Stdout); err != nil {
+	if _, err := jdanalysis.RunControlledAIReviewSessionForProfile(ctx, repository, configurationID, modelProfile, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "AI review was not recorded")
 		os.Exit(1)
 	}
 }
 
 func aiAnalysisOperationRequiresCredential(operation aiAnalysisOperation) bool {
-	return operation == aiAnalysisOperationRunPlusTrial || operation == aiAnalysisOperationRunPlusOutputAuditDiagnostic
+	return operation == aiAnalysisOperationRunTrial || operation == aiAnalysisOperationRunOutputAuditDiagnostic
 }
 
-func runControlledAIPlusTrial(ctx context.Context, repository *jdanalysis.Repository, workspaceID string) {
-	configurationID, err := repository.ControlledAIPlusTrialConfigurationID(ctx, workspaceID)
+func runControlledAITrial(ctx context.Context, repository *jdanalysis.Repository, workspaceID string, modelProfile aimodel.Profile) {
+	configurationID, err := repository.ControlledAITrialConfigurationIDForProfile(ctx, workspaceID, modelProfile)
 	if err != nil {
 		slog.Error(jdanalysis.SafeOperationMessage(err))
 		os.Exit(1)
 	}
-	runControlledAIConfiguration(ctx, repository, configurationID, workspaceID, "controlled AI Plus trial")
+	runControlledAIConfiguration(ctx, repository, configurationID, workspaceID, modelProfile, "controlled AI profile trial")
 }
 
-func runControlledAIOutputAuditDiagnostic(ctx context.Context, repository *jdanalysis.Repository, workspaceID string) {
-	configurationID, err := repository.ControlledAIOutputAuditDiagnosticConfigurationID(ctx, workspaceID)
+func runControlledAIOutputAuditDiagnostic(ctx context.Context, repository *jdanalysis.Repository, workspaceID string, modelProfile aimodel.Profile) {
+	configurationID, err := repository.ControlledAIOutputAuditDiagnosticConfigurationIDForProfile(ctx, workspaceID, modelProfile)
 	if err != nil {
 		slog.Error(jdanalysis.SafeOperationMessage(err))
 		os.Exit(1)
 	}
-	runControlledAIConfiguration(ctx, repository, configurationID, workspaceID, "controlled AI output-audit diagnostic")
+	runControlledAIConfiguration(ctx, repository, configurationID, workspaceID, modelProfile, "controlled AI output-audit diagnostic")
 }
 
-func runControlledAIConfiguration(ctx context.Context, repository *jdanalysis.Repository, configurationID, workspaceID, operation string) {
+func runControlledAIConfiguration(ctx context.Context, repository *jdanalysis.Repository, configurationID, workspaceID string, modelProfile aimodel.Profile, operation string) {
 	apiKey := strings.TrimSpace(os.Getenv("MROLESCOPE_QWEN_API_KEY"))
 	if apiKey == "" {
 		slog.Error("AI model credential is not configured")
 		os.Exit(1)
 	}
 	httpClient := &http.Client{Timeout: 90 * time.Second}
-	client, err := jdanalysis.NewQwenPlusClient(apiKey, httpClient, workspaceID)
+	client, err := jdanalysis.NewQwenClientForModelProfile(apiKey, httpClient, workspaceID, modelProfile)
 	if err != nil {
 		slog.Error(jdanalysis.SafeOperationMessage(err))
 		os.Exit(1)
 	}
 	summary, err := (jdanalysis.AISemanticProcessor{
 		Repository:                   repository,
+		ModelProfile:                 modelProfile,
 		RequirePersistentTrialBudget: true,
 		OutputAudit:                  jdanalysis.NewAIOutputAuditStore(aiOutputAuditRoot),
 		RequireOutputAudit:           true,
@@ -329,7 +369,7 @@ func runControlledAIConfiguration(ctx context.Context, repository *jdanalysis.Re
 		slog.Error(jdanalysis.SafeOperationMessage(err), "operation", operation, "configuration_id", configurationID, "run_id", summary.RunID, "claimed", summary.Claimed, "completed", summary.Completed, "failed", summary.Failed)
 		os.Exit(1)
 	}
-	slog.Info(operation+" completed", "model", "qwen-plus", "configuration_id", configurationID, "run_id", summary.RunID, "claimed", summary.Claimed, "completed", summary.Completed, "failed", summary.Failed)
+	slog.Info(operation+" completed", "profile_id", modelProfile.ID, "profile_version", modelProfile.Version, "profile_sha256", modelProfile.SHA256, "configuration_id", configurationID, "run_id", summary.RunID, "claimed", summary.Claimed, "completed", summary.Completed, "failed", summary.Failed)
 }
 
 // runAIOutputAudit is intentionally separate from analysis and semantic
@@ -339,8 +379,7 @@ func runAIOutputAudit(arguments []string) {
 		runAIOutputAuditStatus()
 		return
 	}
-	model, err := parseAIOutputAuditModel(arguments)
-	if err != nil {
+	if err := parseAIOutputAuditArguments(arguments); err != nil {
 		fmt.Fprintln(os.Stderr, "AI output audit operation is not allowlisted")
 		os.Exit(2)
 	}
@@ -358,6 +397,11 @@ func runAIOutputAudit(arguments []string) {
 		fmt.Fprintln(os.Stderr, "AI output audit configuration is unavailable")
 		os.Exit(1)
 	}
+	modelProfile, err := workerJDAnalysisModelProfile(cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "AI output audit model profile is unavailable")
+		os.Exit(1)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.SyncTimeout)
 	defer cancel()
 	repository, err := jdanalysis.NewRepository(ctx, cfg.DatabaseURL)
@@ -366,16 +410,12 @@ func runAIOutputAudit(arguments []string) {
 		os.Exit(1)
 	}
 	defer repository.Close()
-	if model != "qwen-plus" {
-		fmt.Fprintln(os.Stderr, "AI output audit operation is not allowlisted")
-		os.Exit(2)
-	}
-	configurationIDs, err := repository.ControlledAIOutputAuditConfigurationIDs(ctx, workspaceID)
+	configurationIDs, err := repository.ControlledAIOutputAuditConfigurationIDsForProfile(ctx, workspaceID, modelProfile)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "AI output audit candidate is unavailable")
 		os.Exit(1)
 	}
-	if _, err := jdanalysis.RunControlledAIOutputAuditSession(ctx, repository, jdanalysis.NewAIOutputAuditStore(aiOutputAuditRoot), configurationIDs, model, true, os.Stdin, os.Stdout); err != nil {
+	if _, err := jdanalysis.RunControlledAIOutputAuditSessionForProfile(ctx, repository, jdanalysis.NewAIOutputAuditStore(aiOutputAuditRoot), configurationIDs, modelProfile, true, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "AI output audit was not recorded")
 		os.Exit(1)
 	}
@@ -395,6 +435,11 @@ func runAIOutputAuditStatus() {
 		slog.Error("AI output audit configuration is unavailable")
 		os.Exit(1)
 	}
+	modelProfile, err := workerJDAnalysisModelProfile(cfg)
+	if err != nil {
+		slog.Error("AI output audit model profile is unavailable")
+		os.Exit(1)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.SyncTimeout)
 	defer cancel()
 	repository, err := jdanalysis.NewRepository(ctx, cfg.DatabaseURL)
@@ -403,7 +448,7 @@ func runAIOutputAuditStatus() {
 		os.Exit(1)
 	}
 	defer repository.Close()
-	plusConfigurationIDs, err := repository.ControlledAIOutputAuditConfigurationIDs(ctx, workspaceID)
+	configurationIDs, err := repository.ControlledAIOutputAuditConfigurationIDsForProfile(ctx, workspaceID, modelProfile)
 	if err != nil {
 		slog.Error("AI output audit candidate is unavailable")
 		os.Exit(1)
@@ -414,7 +459,7 @@ func runAIOutputAuditStatus() {
 		slog.Error("AI output audit storage is unavailable")
 		os.Exit(1)
 	}
-	pending, err := repository.ReadAIOutputAuditPendingStatus(ctx, plusConfigurationIDs, store)
+	pending, err := repository.ReadAIOutputAuditPendingStatus(ctx, configurationIDs, store)
 	if err != nil {
 		slog.Error("AI output audit pending status is unavailable")
 		os.Exit(1)
@@ -432,8 +477,11 @@ func runAIOutputAuditStatus() {
 	slog.Info("AI output audit status", attributes...)
 }
 
-func parseAIOutputAuditModel(arguments []string) (string, error) {
-	return parseAIReviewModel(arguments)
+func parseAIOutputAuditArguments(arguments []string) error {
+	if len(arguments) != 0 {
+		return fmt.Errorf("audit-ai accepts no arguments except status")
+	}
+	return nil
 }
 
 func isDirectTerminal(file *os.File) bool {
@@ -444,24 +492,24 @@ func isDirectTerminal(file *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-func runControlledAITrialStatus(ctx context.Context, repository *jdanalysis.Repository, workspaceID string) {
-	plusID, err := repository.ControlledAIPlusTrialConfigurationID(ctx, workspaceID)
+func runControlledAITrialStatus(ctx context.Context, repository *jdanalysis.Repository, workspaceID string, modelProfile aimodel.Profile) {
+	configurationID, err := repository.ControlledAITrialConfigurationIDForProfile(ctx, workspaceID, modelProfile)
 	if err != nil {
 		slog.Error(jdanalysis.SafeOperationMessage(err))
 		os.Exit(1)
 	}
-	report, err := repository.ReadAIPlusTrialReport(ctx, plusID)
+	report, err := repository.ReadAITrialReportForProfile(ctx, configurationID, modelProfile)
 	if err != nil {
 		slog.Error(jdanalysis.SafeOperationMessage(err))
 		os.Exit(1)
 	}
 	slog.Info("controlled AI trial status",
-		"plus_configuration_id", report.AIConfigurationID,
-		"plus_logical_tasks", report.LogicalTaskCount,
-		"plus_pending", report.PendingTaskCount,
-		"plus_complete", report.CompleteTaskCount,
-		"plus_input_tokens", report.InputTokenCount,
-		"plus_output_tokens", report.OutputTokenCount,
+		"configuration_id", report.AIConfigurationID,
+		"logical_tasks", report.LogicalTaskCount,
+		"pending", report.PendingTaskCount,
+		"complete", report.CompleteTaskCount,
+		"input_tokens", report.InputTokenCount,
+		"output_tokens", report.OutputTokenCount,
 	)
 }
 

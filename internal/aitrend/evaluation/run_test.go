@@ -40,6 +40,32 @@ func TestEvaluationVersionRejectsMissingMetadata(t *testing.T) {
 	}
 }
 
+func TestEvaluationVersionRequiresCompleteProfileIdentityAndSeparatesProfiles(t *testing.T) {
+	base := completeVersionInput()
+	base.ModelProfileID = "profile-a"
+	base.ModelProfileVersion = "v1"
+	base.ModelProfileSHA256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	first, err := NewEvaluationVersion(base, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondInput := base
+	secondInput.ModelProfileID = "profile-b"
+	secondInput.ModelProfileSHA256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	second, err := NewEvaluationVersion(secondInput, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID() == second.ID() {
+		t.Fatalf("distinct profiles share evaluation identity %q", first.ID())
+	}
+	partial := base
+	partial.ModelProfileVersion = ""
+	if _, err := NewEvaluationVersion(partial, time.Now()); err == nil {
+		t.Fatal("partial profile identity accepted")
+	}
+}
+
 func TestCaseRunValidatesBoundedOutcomes(t *testing.T) {
 	run := CaseRun{CaseID: "E01", Repetition: 1, Status: CaseRunPassed, VersionID: "eval-001", ToolCalls: 3}
 	if err := run.Validate(); err != nil {

@@ -21,13 +21,13 @@ func (r Router) aiTrendDebug(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8*1024)
 	var request struct {
-		Query           string            `json:"query"`
-		QueryShapeModel string            `json:"query_shape_model,omitempty"`
-		SessionID       string            `json:"session_id,omitempty"`
-		TraceName       string            `json:"trace_name,omitempty"`
-		UserID          string            `json:"user_id,omitempty"`
-		Metadata        map[string]string `json:"metadata,omitempty"`
-		Tags            []string          `json:"tags,omitempty"`
+		Query             string            `json:"query"`
+		QueryShapeProfile string            `json:"query_shape_profile,omitempty"`
+		SessionID         string            `json:"session_id,omitempty"`
+		TraceName         string            `json:"trace_name,omitempty"`
+		UserID            string            `json:"user_id,omitempty"`
+		Metadata          map[string]string `json:"metadata,omitempty"`
+		Tags              []string          `json:"tags,omitempty"`
 	}
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
@@ -49,7 +49,14 @@ func (r Router) aiTrendDebug(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_trace_context"})
 		return
 	}
-	runContext, err := aitrend.WithQueryShapeModel(c.Request.Context(), request.QueryShapeModel)
+	if strings.TrimSpace(request.QueryShapeProfile) != "" {
+		validator, ok := r.aiDebug.(AITrendDebugProfileValidator)
+		if !ok || validator.ValidateDebugQueryShapeProfile(request.QueryShapeProfile) != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
+			return
+		}
+	}
+	runContext, err := aitrend.WithQueryShapeProfile(c.Request.Context(), request.QueryShapeProfile)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return

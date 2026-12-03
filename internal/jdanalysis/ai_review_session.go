@@ -10,6 +10,8 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+
+	"mrolescope/internal/aimodel"
 )
 
 const AIControlledReviewer = "FAN"
@@ -37,7 +39,21 @@ func RunControlledAIReviewSession(ctx context.Context, repository *Repository, c
 	if repository == nil || configurationID == "" || !validControlledAIReviewModel(model) || input == nil || output == nil {
 		return false, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
-	target, found, err := repository.nextControlledAIReviewTarget(ctx, configurationID, model)
+	return runControlledAIReviewSession(ctx, repository, configurationID, model, nil, input, output)
+}
+
+// RunControlledAIReviewSessionForProfile binds an interactive review to the
+// exact profile snapshot used by the candidate. The profile is resolved by
+// Worker startup, never typed by the terminal operator.
+func RunControlledAIReviewSessionForProfile(ctx context.Context, repository *Repository, configurationID string, profile aimodel.Profile, input io.Reader, output io.Writer) (bool, error) {
+	if repository == nil || configurationID == "" || profile.ID == "" || profile.Version == "" || !validSHA256(profile.SHA256) || input == nil || output == nil {
+		return false, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+	}
+	return runControlledAIReviewSession(ctx, repository, configurationID, profile.Model, &profile, input, output)
+}
+
+func runControlledAIReviewSession(ctx context.Context, repository *Repository, configurationID, model string, profile *aimodel.Profile, input io.Reader, output io.Writer) (bool, error) {
+	target, found, err := repository.nextControlledAIReviewTarget(ctx, configurationID, model, profile)
 	if err != nil {
 		return false, err
 	}
@@ -86,12 +102,12 @@ func RunControlledAIReviewSession(ctx context.Context, repository *Repository, c
 }
 
 func validControlledAIReviewModel(model string) bool {
-	return model == "qwen-plus"
+	return validBoundedLabel(model, 256)
 }
 
-func (repository *Repository) nextControlledAIReviewTarget(ctx context.Context, configurationID, model string) (controlledAIReviewTarget, bool, error) {
+func (repository *Repository) nextControlledAIReviewTarget(ctx context.Context, configurationID, model string, profile *aimodel.Profile) (controlledAIReviewTarget, bool, error) {
 	var target controlledAIReviewTarget
-	err := repository.pool.QueryRow(ctx, `
+	query := `
 SELECT configuration.id::text,
        result.id::text,
        artifact.id::text,
@@ -151,7 +167,6 @@ LEFT JOIN ai_candidate_technology_mentions AS candidate_mention ON candidate_men
 LEFT JOIN technology_dictionary_candidates AS dictionary_candidate ON dictionary_candidate.id = candidate_mention.dictionary_candidate_id
 WHERE configuration.id = $1
   AND configuration.model = $2
-  AND configuration.model = 'qwen-plus'
   AND configuration.status = 'candidate'
   AND NOT EXISTS (
       SELECT 1
@@ -167,7 +182,17 @@ ORDER BY CASE WHEN work.trigger = 'trial' THEN 0 ELSE 1 END,
          END,
          artifact.created_at,
          artifact.id
-LIMIT 1`, configurationID, model, AIControlledReviewer).Scan(
+LIMIT 1`
+	arguments := []any{configurationID, model, AIControlledReviewer}
+	if profile != nil {
+		query = strings.Replace(query, "  AND configuration.status = 'candidate'", `  AND configuration.model_profile_id = $3
+  AND configuration.model_profile_version = $4
+  AND configuration.model_profile_sha256 = $5
+  AND configuration.status = 'candidate'`, 1)
+		arguments = []any{configurationID, model, profile.ID, profile.Version, profile.SHA256, AIControlledReviewer}
+		query = strings.Replace(query, "reviewer = $3", "reviewer = $6", 1)
+	}
+	err := repository.pool.QueryRow(ctx, query, arguments...).Scan(
 		&target.AIConfigurationID,
 		&target.AISemanticResultID,
 		&target.ArtifactID,

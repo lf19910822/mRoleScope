@@ -157,8 +157,10 @@ JOIN ai_analysis_attempts AS attempt
  AND attempt.status = 'succeeded'
 WHERE configuration.id = ANY($1::uuid[])
   AND configuration.model = $2
-  AND ((configuration.model = 'qwen-plus' AND configuration.status = 'candidate')
-       OR (configuration.model = 'qwen-flash' AND configuration.status = 'comparison'))
+  AND configuration.model_profile_id IS NOT NULL
+  AND configuration.model_profile_version IS NOT NULL
+  AND configuration.model_profile_sha256 IS NOT NULL
+  AND configuration.status = 'candidate'
   AND work.status = 'failed_safely'
   AND work.last_safe_error_code = 'policy_rejected'
   AND NOT EXISTS (

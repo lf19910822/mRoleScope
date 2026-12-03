@@ -1,11 +1,11 @@
 [Unit]
-Description=mRoleScope controlled Qwen Plus AI trial
+Description=mRoleScope controlled AI profile trial
 After=docker.service network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/mrolescope-ai-analysis run-plus-trial
+ExecStart=/usr/local/sbin/mrolescope-ai-analysis run-trial
 TimeoutStartSec=45m
 NoNewPrivileges=true
 PrivateTmp=true

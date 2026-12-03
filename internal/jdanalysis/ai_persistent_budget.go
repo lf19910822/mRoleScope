@@ -5,11 +5,13 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"mrolescope/internal/aimodel"
 )
 
-// PersistentAITrialBudget is the database-backed pre-send gate for the one
-// current Qwen Plus trial. Separate worker processes obtain independent values
-// of this type but resolve to the same immutable budget group.
+// PersistentAITrialBudget is the database-backed pre-send gate for one
+// approved profile-bound trial. Separate worker processes obtain independent
+// values of this type but resolve to the same immutable budget group.
 type PersistentAITrialBudget struct {
 	configurationID string
 	groupID         string
@@ -26,16 +28,19 @@ type PersistentAITrialBudgetReservation struct {
 	attemptNumber   int
 }
 
-// NewPersistentAITrialBudget validates that an immutable Qwen Plus candidate
-// belongs to the frozen five-body trial and that its stored pricing digest
-// equals the reviewed in-image profile. Historical Flash comparisons are
-// deliberately unreadable through this execution path.
-func (repository *Repository) NewPersistentAITrialBudget(ctx context.Context, configurationID string) (*PersistentAITrialBudget, error) {
+// NewPersistentAITrialBudgetForProfile creates a pre-send budget gate from
+// the same approved profile snapshot that created the candidate. It rejects a
+// later role binding or profile revision before any JD reaches the provider.
+func (repository *Repository) NewPersistentAITrialBudgetForProfile(ctx context.Context, configurationID string, modelProfile aimodel.Profile) (*PersistentAITrialBudget, error) {
 	if repository == nil || configurationID == "" {
 		return nil, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
+	profile, err := AITrialPricingProfileForModelProfile(modelProfile)
+	if err != nil {
+		return nil, err
+	}
 	var groupID, pricingVersion, pricingSHA256 string
-	err := repository.pool.QueryRow(ctx, `
+	err = repository.pool.QueryRow(ctx, `
 SELECT budget_group.id::text,
        configuration.pricing_profile_version,
        configuration.pricing_profile_sha256
@@ -45,16 +50,15 @@ JOIN ai_analysis_trial_budget_group_members AS member
 JOIN ai_analysis_trial_budget_groups AS budget_group
   ON budget_group.id = member.ai_analysis_trial_budget_group_id
 WHERE configuration.id = $1
-  AND configuration.model = 'qwen-plus'
-  AND configuration.status = 'candidate'`, configurationID).Scan(
+  AND configuration.model = $2
+  AND configuration.model_profile_id = $3
+  AND configuration.model_profile_version = $4
+  AND configuration.model_profile_sha256 = $5
+  AND configuration.status = 'candidate'`, configurationID, modelProfile.Model, modelProfile.ID, modelProfile.Version, modelProfile.SHA256).Scan(
 		&groupID, &pricingVersion, &pricingSHA256,
 	)
-	if err != nil {
+	if err != nil || pricingVersion != profile.Version || pricingSHA256 != profile.SHA256() || !validAITrialPricingProfile(profile) {
 		return nil, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
-	}
-	profile := QwenPlusTrialPricingProfile()
-	if pricingVersion != profile.Version || pricingSHA256 != profile.SHA256() || !validAITrialPricingProfile(profile) {
-		return nil, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
 	return &PersistentAITrialBudget{
 		configurationID: configurationID,

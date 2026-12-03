@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -58,9 +59,9 @@ func main() {
 	var debugRunner httpserver.AITrendDebugRunner
 	var debugLangfuse aitrend.LangfuseDebugConfig
 	if cfg.TrendAIAPIKey != "" && cfg.TrendAIWorkspaceID != "" {
-		provider, providerErr := aitrend.NewQwenIntentProvider(cfg.TrendAIAPIKey, cfg.TrendAIWorkspaceID, &http.Client{Timeout: 75 * time.Second})
+		provider, providerErr := newTrendIntentProvider(cfg, &http.Client{Timeout: 75 * time.Second})
 		if providerErr != nil {
-			slog.Warn("trend AI disabled", "reason", "provider configuration is invalid")
+			slog.Warn("trend AI disabled", "reason", "model profile or provider configuration is invalid")
 		} else {
 			trendRunner, providerErr = aitrend.NewTrendRunner(provider, repository, repository, repository)
 			if providerErr != nil {
@@ -93,4 +94,22 @@ func main() {
 	if err := server.Shutdown(shutdownContext); err != nil {
 		slog.Error("graceful shutdown failed", "error", err)
 	}
+}
+
+// newTrendIntentProvider validates every online role binding before
+// constructing a provider. It performs no provider request and receives no
+// caller-controlled model selection.
+func newTrendIntentProvider(cfg config.Config, httpClient *http.Client) (*aitrend.QwenIntentProvider, error) {
+	registry, err := cfg.AIModelRegistry()
+	if err != nil {
+		return nil, fmt.Errorf("trend model registry: %w", err)
+	}
+	if err := aitrend.ValidateTrendModelRegistry(registry); err != nil {
+		return nil, fmt.Errorf("trend model roles: %w", err)
+	}
+	provider, err := aitrend.NewQwenIntentProvider(cfg.TrendAIAPIKey, cfg.TrendAIWorkspaceID, httpClient, registry)
+	if err != nil {
+		return nil, fmt.Errorf("trend provider: %w", err)
+	}
+	return provider, nil
 }

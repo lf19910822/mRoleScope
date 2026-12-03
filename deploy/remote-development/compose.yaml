@@ -38,6 +38,7 @@ services:
       MROLESCOPE_SESSION_SIGNING_SECRET: ${MROLESCOPE_SESSION_SIGNING_SECRET:-}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
       MROLESCOPE_QWEN_API_KEY: ${MROLESCOPE_QWEN_API_KEY:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
       MROLESCOPE_AI_DEBUG_ENABLED: ${MROLESCOPE_AI_DEBUG_ENABLED:-}
       MROLESCOPE_AI_DEBUG_MAX_EVENTS: ${MROLESCOPE_AI_DEBUG_MAX_EVENTS:-}
       MROLESCOPE_AI_DEBUG_MAX_BYTES: ${MROLESCOPE_AI_DEBUG_MAX_BYTES:-}
@@ -149,6 +150,22 @@ services:
     # network path to the source or object storage.
     networks: [backend]
 
+  ai-model-profile-preflight:
+    image: ${MROLESCOPE_WORKER_IMAGE}
+    profiles: [ai-model-profile-preflight]
+    restart: "no"
+    command: ["validate-ai-model-profiles"]
+    environment:
+      APP_ENV: remote-development
+      DATABASE_URL: ${DATABASE_URL}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
+    read_only: true
+    tmpfs:
+      - /tmp
+    # This validation only parses root-owned non-secret configuration. It has
+    # no provider key, provider network, data mount, or database operation.
+    networks: [backend]
+
   ai-trial-prepare:
     image: ${MROLESCOPE_WORKER_IMAGE}
     profiles: [ai-analysis]
@@ -159,6 +176,7 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -180,17 +198,18 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
     read_only: true
     tmpfs:
       - /tmp
-    # This one fixed preparation creates exactly five Plus diagnostic work
+    # This fixed preparation creates exactly five diagnostic work
     # items. It has no provider key, audit mount, host port, COS, or egress.
     networks: [backend]
 
-  ai-plus-output-audit-diagnostic:
+  ai-output-audit-diagnostic:
     image: ${MROLESCOPE_WORKER_IMAGE}
     profiles: [ai-output-audit-diagnostic]
     restart: "no"
@@ -199,13 +218,14 @@ services:
     # it has no Docker socket, host namespace, shell argument, or other host
     # path escape hatch.
     user: "0:0"
-    command: ["analyze-ai", "run-plus-output-audit-diagnostic"]
+    command: ["analyze-ai", "run-output-audit-diagnostic"]
     environment:
       APP_ENV: remote-development
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_API_KEY: ${MROLESCOPE_QWEN_API_KEY:-}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -216,22 +236,23 @@ services:
       - type: bind
         source: /var/lib/mrolescope/ai-output-audit
         target: /var/lib/mrolescope/ai-output-audit
-    # The only non-baseline writer is a fixed five-body Plus diagnostic. It
+    # The only non-baseline writer is a fixed five-body diagnostic. It
     # cannot publish, expand, or access COS/raw data or a host port.
     networks: [backend, ai-edge]
 
-  ai-plus-trial:
+  ai-trial:
     image: ${MROLESCOPE_WORKER_IMAGE}
     profiles: [ai-analysis]
     restart: "no"
     user: "0:0"
-    command: ["analyze-ai", "run-plus-trial"]
+    command: ["analyze-ai", "run-trial"]
     environment:
       APP_ENV: remote-development
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_API_KEY: ${MROLESCOPE_QWEN_API_KEY:-}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -246,16 +267,17 @@ services:
     # dedicated egress bridge. It has no host port, COS or raw-data mount.
     networks: [backend, ai-edge]
 
-  ai-plus-expand:
+  ai-expand:
     image: ${MROLESCOPE_WORKER_IMAGE}
     profiles: [ai-analysis]
     restart: "no"
-    command: ["analyze-ai", "expand-plus"]
+    command: ["analyze-ai", "expand"]
     environment:
       APP_ENV: remote-development
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -281,11 +303,15 @@ services:
       - "/app/evaluation/AI趋势智能体Benchmark-v1.md"
       - "-snapshot"
       - "/app/evaluation/serving-snapshot-v4.json"
+      - "-profile"
+      - "${MROLESCOPE_AI_EVALUATION_PROFILE:-}"
       - "-output"
       - "/var/lib/mrolescope/ai-evaluation/trend"
     environment:
       MROLESCOPE_QWEN_API_KEY: ${MROLESCOPE_QWEN_API_KEY:-}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
+      MROLESCOPE_AI_EVALUATION_PROFILE: ${MROLESCOPE_AI_EVALUATION_PROFILE:-}
       MROLESCOPE_LANGFUSE_EVALUATION_ENABLED: ${MROLESCOPE_LANGFUSE_EVALUATION_ENABLED:-}
       MROLESCOPE_LANGFUSE_BASE_URL: ${MROLESCOPE_LANGFUSE_BASE_URL:-}
       MROLESCOPE_LANGFUSE_PROJECT_ID: ${MROLESCOPE_LANGFUSE_PROJECT_ID:-}
@@ -315,11 +341,15 @@ services:
       - "/app/evaluation/AI趋势智能体AgentBenchmark-v1.md"
       - "-snapshot"
       - "/app/evaluation/serving-snapshot-v4.json"
+      - "-profile"
+      - "${MROLESCOPE_AI_EVALUATION_PROFILE:-}"
       - "-output"
       - "/var/lib/mrolescope/ai-evaluation/agent"
     environment:
       MROLESCOPE_QWEN_API_KEY: ${MROLESCOPE_QWEN_API_KEY:-}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
+      MROLESCOPE_AI_EVALUATION_PROFILE: ${MROLESCOPE_AI_EVALUATION_PROFILE:-}
       MROLESCOPE_LANGFUSE_EVALUATION_ENABLED: ${MROLESCOPE_LANGFUSE_EVALUATION_ENABLED:-}
       MROLESCOPE_LANGFUSE_BASE_URL: ${MROLESCOPE_LANGFUSE_BASE_URL:-}
       MROLESCOPE_LANGFUSE_PROJECT_ID: ${MROLESCOPE_LANGFUSE_PROJECT_ID:-}
@@ -334,16 +364,17 @@ services:
         target: /var/lib/mrolescope/ai-evaluation
     networks: [ai-edge]
 
-  ai-plus-publish:
+  ai-publish:
     image: ${MROLESCOPE_WORKER_IMAGE}
     profiles: [ai-analysis]
     restart: "no"
-    command: ["analyze-ai", "publish-plus"]
+    command: ["analyze-ai", "publish"]
     environment:
       APP_ENV: remote-development
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -363,6 +394,7 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -372,16 +404,17 @@ services:
     # Status emits only IDs and aggregate counts from PostgreSQL.
     networks: [backend]
 
-  ai-plus-review:
+  ai-review:
     image: ${MROLESCOPE_WORKER_IMAGE}
     profiles: [ai-review]
     restart: "no"
-    command: ["review-ai", "plus"]
+    command: ["review-ai"]
     environment:
       APP_ENV: remote-development
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -395,17 +428,18 @@ services:
     # external network path, and it is never a GitHub Actions operation.
     networks: [backend]
 
-  ai-plus-contract-audit:
+  ai-contract-audit:
     image: ${MROLESCOPE_WORKER_IMAGE}
     profiles: [ai-output-audit]
     restart: "no"
     user: "0:0"
-    command: ["audit-ai", "plus"]
+    command: ["audit-ai"]
     environment:
       APP_ENV: remote-development
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -434,6 +468,7 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       SYNC_TIMEOUT: ${SYNC_TIMEOUT:-45m}
       MROLESCOPE_QWEN_WORKSPACE_ID: ${MROLESCOPE_QWEN_WORKSPACE_ID:-}
+      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}
     depends_on:
       postgres:
         condition: service_healthy

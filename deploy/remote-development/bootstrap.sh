@@ -32,9 +32,9 @@ readonly CANDIDATE_V03_ANALYSIS_SERVICE_DESTINATION='/etc/systemd/system/mrolesc
 readonly CANDIDATE_V04_ANALYSIS_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-candidate-analysis-v0.4.service'
 readonly BACKFILL_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-backfill-versioned-content.service'
 readonly AI_TRIAL_PREPARE_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-ai-trial-prepare.service'
-readonly AI_PLUS_TRIAL_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-ai-plus-trial.service'
-readonly AI_PLUS_EXPAND_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-ai-plus-expand.service'
-readonly AI_PLUS_PUBLISH_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-ai-plus-publish.service'
+readonly AI_TRIAL_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-ai-trial.service'
+readonly AI_EXPAND_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-ai-expand.service'
+readonly AI_PUBLISH_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-ai-publish.service'
 readonly CERT_RENEW_SERVICE_DESTINATION='/etc/systemd/system/mrolescope-cert-renew.service'
 readonly CERT_RENEW_TIMER_DESTINATION='/etc/systemd/system/mrolescope-cert-renew.timer'
 readonly DEPLOY_CONFIG_DESTINATION='/etc/mrolescope/remote-development.conf'
@@ -179,9 +179,9 @@ download_asset 'deploy/remote-development/mrolescope-candidate-analysis-v0.3.ser
 download_asset 'deploy/remote-development/mrolescope-candidate-analysis-v0.4.service' "$staging_dir/mrolescope-candidate-analysis-v0.4.service"
 download_asset 'deploy/remote-development/mrolescope-backfill-versioned-content.service' "$staging_dir/mrolescope-backfill-versioned-content.service"
 download_asset 'deploy/remote-development/mrolescope-ai-trial-prepare.service' "$staging_dir/mrolescope-ai-trial-prepare.service"
-download_asset 'deploy/remote-development/mrolescope-ai-plus-trial.service' "$staging_dir/mrolescope-ai-plus-trial.service"
-download_asset 'deploy/remote-development/mrolescope-ai-plus-expand.service' "$staging_dir/mrolescope-ai-plus-expand.service"
-download_asset 'deploy/remote-development/mrolescope-ai-plus-publish.service' "$staging_dir/mrolescope-ai-plus-publish.service"
+download_asset 'deploy/remote-development/mrolescope-ai-trial.service' "$staging_dir/mrolescope-ai-trial.service"
+download_asset 'deploy/remote-development/mrolescope-ai-expand.service' "$staging_dir/mrolescope-ai-expand.service"
+download_asset 'deploy/remote-development/mrolescope-ai-publish.service' "$staging_dir/mrolescope-ai-publish.service"
 bash -n "$staging_dir/mrolescope-deploy"
 bash -n "$staging_dir/mrolescope-test-api-deploy"
 bash -n "$staging_dir/mrolescope-test-api-debug"
@@ -236,9 +236,9 @@ install -o root -g root -m 0644 "$staging_dir/mrolescope-candidate-analysis-v0.3
 install -o root -g root -m 0644 "$staging_dir/mrolescope-candidate-analysis-v0.4.service" "$CANDIDATE_V04_ANALYSIS_SERVICE_DESTINATION"
 install -o root -g root -m 0644 "$staging_dir/mrolescope-backfill-versioned-content.service" "$BACKFILL_SERVICE_DESTINATION"
 install -o root -g root -m 0644 "$staging_dir/mrolescope-ai-trial-prepare.service" "$AI_TRIAL_PREPARE_SERVICE_DESTINATION"
-install -o root -g root -m 0644 "$staging_dir/mrolescope-ai-plus-trial.service" "$AI_PLUS_TRIAL_SERVICE_DESTINATION"
-install -o root -g root -m 0644 "$staging_dir/mrolescope-ai-plus-expand.service" "$AI_PLUS_EXPAND_SERVICE_DESTINATION"
-install -o root -g root -m 0644 "$staging_dir/mrolescope-ai-plus-publish.service" "$AI_PLUS_PUBLISH_SERVICE_DESTINATION"
+install -o root -g root -m 0644 "$staging_dir/mrolescope-ai-trial.service" "$AI_TRIAL_SERVICE_DESTINATION"
+install -o root -g root -m 0644 "$staging_dir/mrolescope-ai-expand.service" "$AI_EXPAND_SERVICE_DESTINATION"
+install -o root -g root -m 0644 "$staging_dir/mrolescope-ai-publish.service" "$AI_PUBLISH_SERVICE_DESTINATION"
 install -o root -g root -m 0644 "$staging_dir/mrolescope-cert-renew.service" "$CERT_RENEW_SERVICE_DESTINATION"
 install -o root -g root -m 0644 "$staging_dir/mrolescope-cert-renew.timer" "$CERT_RENEW_TIMER_DESTINATION"
 install -o root -g root -m 0644 "$staging_dir/remote-development.conf" "$DEPLOY_CONFIG_DESTINATION"
@@ -247,10 +247,17 @@ if [[ -n "$ASSET_FINGERPRINT" ]]; then
   install -o root -g root -m 0644 "$staging_dir/remote-development.assets.sha256" "$ASSET_FINGERPRINT_DESTINATION"
 fi
 
-# Retire only the obsolete future-Flash service definition. This does not
-# touch immutable Flash database history or output-audit artifacts.
-systemctl disable --now mrolescope-ai-flash-trial.service >/dev/null 2>&1 || true
-rm -f /etc/systemd/system/mrolescope-ai-flash-trial.service
+# Retire model-named service units. This does not touch immutable historical
+# rows or output-audit artifacts; future execution is selected by the approved
+# root-owned model profile registry instead.
+for legacy_unit in \
+  mrolescope-ai-plus-trial.service \
+  mrolescope-ai-plus-expand.service \
+  mrolescope-ai-plus-publish.service \
+  mrolescope-ai-flash-trial.service; do
+  systemctl disable --now "$legacy_unit" >/dev/null 2>&1 || true
+  rm -f "/etc/systemd/system/$legacy_unit"
+done
 
 sudoers_candidate="$staging_dir/mrolescope-deploy.sudoers"
 printf '%s\n' \

@@ -67,6 +67,7 @@ deploy-config-check:
 	bash scripts/check-remote-development-ai-analysis.sh
 	bash scripts/test-check-remote-development-ai-evaluation.sh
 	bash scripts/check-remote-development-ai-evaluation.sh deploy/remote-development/mrolescope-ai-evaluation deploy/remote-development/compose.yaml
+	bash scripts/check-remote-development-ai-model-profiles.sh deploy/remote-development/compose.yaml deploy/remote-development/test-api.compose.yaml deploy/remote-development/ai-model-registry.example.json
 	bash scripts/test-check-remote-development-compose.sh
 	bash scripts/check-remote-development-compose.sh deploy/remote-development/compose.yaml
 	bash scripts/check-remote-test-api-deployment.sh
@@ -90,6 +91,8 @@ deploy-config-check:
 		DATABASE_URL='postgres://mrolescope_verify:not-a-real-password@postgres:5432/mrolescope_verify?sslmode=disable' \
 		MROLESCOPE_INVITE_BCRYPT_HASH='\$$2b\$$04\$$C6UzMDM.H6dfI/f/IKcEe.2Jp3P3XwD1d5W3hQ5QJ6GQq8H0nT0mK' \
 		MROLESCOPE_SESSION_SIGNING_SECRET=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+		MROLESCOPE_AI_MODEL_REGISTRY_JSON="$$(tr -d '\n' < deploy/remote-development/ai-model-registry.example.json)" \
+		MROLESCOPE_AI_EVALUATION_PROFILE=current-v1 \
 		COS_ENDPOINT=https://cos.ap-shanghai.myqcloud.com \
 		COS_REGION=ap-shanghai \
 		COS_BUCKET=mrolescope-1234567890 \
@@ -98,6 +101,7 @@ deploy-config-check:
 		$(DEPLOY_COMPOSE) -f deploy/remote-development/compose.yaml config --quiet; \
 		MROLESCOPE_TEST_API_IMAGE=docker.io/mrolescopeverify/mrolescope-api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
 		DATABASE_URL='postgres://mrolescope_verify:not-a-real-password@postgres:5432/mrolescope_verify?sslmode=disable' \
+		MROLESCOPE_AI_MODEL_REGISTRY_JSON="$$(tr -d '\n' < deploy/remote-development/ai-model-registry.example.json)" \
 		$(DEPLOY_COMPOSE) -f deploy/remote-development/test-api.compose.yaml config --quiet; \
 	fi
 

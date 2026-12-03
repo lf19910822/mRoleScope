@@ -1,11 +1,11 @@
 [Unit]
-Description=mRoleScope controlled AI Plus publication
+Description=mRoleScope controlled AI profile publication
 After=docker.service network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/mrolescope-ai-analysis publish-plus
+ExecStart=/usr/local/sbin/mrolescope-ai-analysis publish
 TimeoutStartSec=10m
 NoNewPrivileges=true
 PrivateTmp=true
