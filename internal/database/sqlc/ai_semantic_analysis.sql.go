@@ -41,7 +41,7 @@ func (q *Queries) GetAIAnalysisAttempt(ctx context.Context, id pgtype.UUID) (AiA
 
 const getAIAnalysisConfiguration = `-- name: GetAIAnalysisConfiguration :one
 
-SELECT id, technology_analysis_configuration_id, provider, model, configuration_sha256, request_profile_sha256, prompt_sha256, response_schema_version, response_schema_sha256, input_contract_version, input_contract_sha256, validator_version, validator_sha256, pricing_profile_version, pricing_profile_sha256, status, created_by, created_at, published_at, failed_at, retired_at, safe_failure_code
+SELECT id, technology_analysis_configuration_id, provider, model, configuration_sha256, request_profile_sha256, prompt_sha256, response_schema_version, response_schema_sha256, input_contract_version, input_contract_sha256, validator_version, validator_sha256, pricing_profile_version, pricing_profile_sha256, status, created_by, created_at, published_at, failed_at, retired_at, safe_failure_code, model_profile_id, model_profile_version, model_profile_sha256
 FROM ai_analysis_configurations
 WHERE id = $1
 `
@@ -75,6 +75,9 @@ func (q *Queries) GetAIAnalysisConfiguration(ctx context.Context, id pgtype.UUID
 		&i.FailedAt,
 		&i.RetiredAt,
 		&i.SafeFailureCode,
+		&i.ModelProfileID,
+		&i.ModelProfileVersion,
+		&i.ModelProfileSha256,
 	)
 	return i, err
 }
