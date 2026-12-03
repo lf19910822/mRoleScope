@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+
+	"mrolescope/internal/aimodel"
 )
 
 // This file deliberately contains the retired Plus/Flash fixture vocabulary
@@ -40,6 +42,23 @@ func legacyFixtureProfileBound(input CandidateAIConfigurationInput) CandidateAIC
 	input.ModelProfileSHA256 = sha256Hex("legacy-qwen-plus-test@legacy-v1")
 	input.ConfigurationSHA256 = candidateAIConfigurationSHA256(input)
 	return input
+}
+
+func legacyFixtureModelProfile() aimodel.Profile {
+	pricing := QwenPlusTrialPricingProfile()
+	return aimodel.Profile{
+		ID:                    "legacy-qwen-plus-test",
+		Version:               "legacy-v1",
+		Provider:              aimodel.ProviderQwenCompatible,
+		Model:                 pricing.Model,
+		Capabilities:          aimodel.Capabilities{StrictSchema: true, NonStreamingText: true, UsageReporting: true},
+		MaxInputTokens:        pricing.MaxInputTokens,
+		MaxOutputTokens:       pricing.MaxOutputTokens,
+		PricingVersion:        pricing.Version,
+		InputNanoRMBPerToken:  pricing.inputNanoRMBPerToken,
+		OutputNanoRMBPerToken: pricing.outputNanoRMBPerToken,
+		SHA256:                sha256Hex("legacy-qwen-plus-test@legacy-v1"),
+	}
 }
 
 func legacyAIPlusPreparation(prepared AITrialPreparation) AIPlusTrialPreparation {

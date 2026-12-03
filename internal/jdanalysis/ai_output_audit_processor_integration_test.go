@@ -31,6 +31,7 @@ VALUES ($1, $2, 'trial')`, aiConfiguration.ID, bodyID); err != nil {
 	client := &fixedAIOutputClient{response: []byte(`{"response_schema_version":"wrong"}`)}
 	processor := AISemanticProcessor{
 		Repository:         repository,
+		ModelProfile:       testCandidateModelProfile(),
 		OutputAudit:        NewAIOutputAuditStore(root),
 		RequireOutputAudit: true,
 		Runner:             AIModelAttemptRunner{Client: client},
@@ -83,7 +84,8 @@ VALUES ($1, $2, 'trial')`, aiConfiguration.ID, bodyID); err != nil {
 
 	client := &fixedAIOutputClient{response: []byte(`{"ignored":true}`)}
 	processor := AISemanticProcessor{
-		Repository: repository,
+		Repository:   repository,
+		ModelProfile: testCandidateModelProfile(),
 		OutputAudit: newAIOutputAuditStore(t.TempDir(), aiOutputAuditPolicy{
 			CapacityBytes: aiOutputAuditReservationBytes - 1,
 		}),
@@ -134,6 +136,7 @@ VALUES ($1, $2, 'new_body')`, aiConfiguration.ID, bodyID); err != nil {
 	client := &fixedAIOutputClient{response: []byte(`{"response_schema_version":"wrong"}`)}
 	processor := AISemanticProcessor{
 		Repository:         repository,
+		ModelProfile:       testCandidateModelProfile(),
 		OutputAudit:        NewAIOutputAuditStore(root),
 		RequireOutputAudit: true,
 		Runner:             AIModelAttemptRunner{Client: client},
@@ -194,6 +197,7 @@ RETURNING id::text`, aiConfiguration.ID, bodyID).Scan(&workID); err != nil {
 	client := &fixedAIOutputClient{response: []byte(`{"response_schema_version":"wrong"}`)}
 	processor := AISemanticProcessor{
 		Repository:         repository,
+		ModelProfile:       testCandidateModelProfile(),
 		OutputAudit:        store,
 		RequireOutputAudit: true,
 		Runner:             AIModelAttemptRunner{Client: client},

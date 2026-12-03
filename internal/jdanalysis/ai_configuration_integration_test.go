@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"mrolescope/internal/aimodel"
 )
 
 func TestCandidateAIConfigurationRequiresPublishedTechnologyConfiguration(t *testing.T) {
@@ -636,5 +638,22 @@ func testCandidateAIConfigurationInput(technologyConfigurationID, configurationS
 		PricingProfileVersion:     pricing.Version,
 		PricingProfileSHA256:      pricing.SHA256(),
 		CreatedBy:                 "test",
+	}
+}
+
+func testCandidateModelProfile() aimodel.Profile {
+	pricing := QwenPlusTrialPricingProfile()
+	return aimodel.Profile{
+		ID:                    "test-profile",
+		Version:               "test-v1",
+		Provider:              aimodel.ProviderQwenCompatible,
+		Model:                 pricing.Model,
+		Capabilities:          aimodel.Capabilities{StrictSchema: true, NonStreamingText: true, UsageReporting: true},
+		MaxInputTokens:        pricing.MaxInputTokens,
+		MaxOutputTokens:       pricing.MaxOutputTokens,
+		PricingVersion:        pricing.Version,
+		InputNanoRMBPerToken:  pricing.inputNanoRMBPerToken,
+		OutputNanoRMBPerToken: pricing.outputNanoRMBPerToken,
+		SHA256:                testSHA256("test-profile@test-v1"),
 	}
 }
