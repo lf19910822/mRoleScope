@@ -1,11 +1,11 @@
 [Unit]
-Description=mRoleScope controlled AI Plus expansion queue
+Description=mRoleScope controlled AI profile expansion queue
 After=docker.service network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/mrolescope-ai-analysis expand-plus
+ExecStart=/usr/local/sbin/mrolescope-ai-analysis expand
 TimeoutStartSec=10m
 NoNewPrivileges=true
 PrivateTmp=true

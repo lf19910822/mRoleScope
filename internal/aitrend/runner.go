@@ -27,6 +27,17 @@ type TrendRunner struct {
 	Langfuse            LangfuseDebugConfig
 }
 
+type queryShapeProfileIdentityProvider interface {
+	QueryShapeProfileID(context.Context) string
+}
+
+func queryShapeProfileID(provider IntentProvider, ctx context.Context) string {
+	if provider, ok := provider.(queryShapeProfileIdentityProvider); ok {
+		return provider.QueryShapeProfileID(ctx)
+	}
+	return ""
+}
+
 // TrendRunStats is an in-memory handoff for evaluation and diagnostics. It is
 // never part of the public user response and does not replace aggregate audit.
 type TrendRunStats struct {
@@ -107,6 +118,16 @@ func (runner *TrendRunner) RunDebug(ctx context.Context, query string, emit func
 		_ = sink.Record(DebugTraceEvent{Type: DebugEventTraceLink, TraceID: status.TraceID, TraceURL: status.TraceURL, ExportStatus: status.Status, ExportErrorCode: status.ErrorCode})
 	}
 	return err
+}
+
+// ValidateDebugQueryShapeProfile keeps the optional comparison selector at the
+// authenticated DEBUG boundary and delegates approval to the concrete provider.
+func (runner *TrendRunner) ValidateDebugQueryShapeProfile(profileID string) error {
+	provider, ok := runner.Provider.(*QwenIntentProvider)
+	if !ok {
+		return fmt.Errorf("trend AI profile comparisons are unavailable")
+	}
+	return provider.ValidateDebugQueryShapeProfile(profileID)
 }
 
 func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(StreamEvent) error) error {
@@ -278,7 +299,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	tools.Snapshot = newServingSnapshot(options)
 	tools.Resolver = resolver
 	if hasClassifier && serviceTagsContain(serviceTags, ServiceTagTrend) {
-		queryShapeModel := QueryShapeModelFromContext(ctx)
+		queryShapeProfile := queryShapeProfileID(runner.Provider, ctx)
 		routeProvider, ok := runner.Provider.(QueryRouteProvider)
 		if !ok {
 			return &ContractError{Code: ErrorConfigurationFailure, Message: "trend AI query route is not configured"}
@@ -292,7 +313,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 			if correction != nil {
 				operation = "route_correction"
 			}
-			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: operation, Status: "requested", QueryShapeModel: queryShapeModel}); err != nil {
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: operation, Status: "requested", QueryShapeProfile: queryShapeProfile}); err != nil {
 				return QueryRouteDecision{}, err
 			}
 			var decision QueryRouteDecision
@@ -306,24 +327,24 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 				decision, providerErr = routeProvider.DecideQueryRoute(ctx, query, correction)
 			}
 			if providerErr != nil {
-				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "route_validation", Status: "failed", Error: safeErrorFrom(providerErr), QueryShapeModel: queryShapeModel, InputTokens: routeInput, OutputTokens: routeOutput}); err != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "route_validation", Status: "failed", Error: safeErrorFrom(providerErr), QueryShapeProfile: queryShapeProfile, InputTokens: routeInput, OutputTokens: routeOutput}); err != nil {
 					return QueryRouteDecision{}, err
 				}
 				return QueryRouteDecision{}, providerErr
 			}
 			if validationErr := ValidateQueryRouteDecision(decision); validationErr != nil {
-				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "route_validation", Status: "failed", Error: safeErrorFrom(validationErr), QueryShapeModel: queryShapeModel, InputTokens: routeInput, OutputTokens: routeOutput}); err != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "route_validation", Status: "failed", Error: safeErrorFrom(validationErr), QueryShapeProfile: queryShapeProfile, InputTokens: routeInput, OutputTokens: routeOutput}); err != nil {
 					return QueryRouteDecision{}, err
 				}
 				return decision, validationErr
 			}
-			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "route_validation", Status: "completed", QueryShapeModel: queryShapeModel, InputTokens: routeInput, OutputTokens: routeOutput}); err != nil {
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "route_validation", Status: "completed", QueryShapeProfile: queryShapeProfile, InputTokens: routeInput, OutputTokens: routeOutput}); err != nil {
 				return QueryRouteDecision{}, err
 			}
 			return decision, nil
 		}
 		decideCrossScope := func() (CrossScopeProposal, error) {
-			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope", Status: "requested", QueryShapeModel: queryShapeModel}); err != nil {
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope", Status: "requested", QueryShapeProfile: queryShapeProfile}); err != nil {
 				return CrossScopeProposal{}, err
 			}
 			var proposal CrossScopeProposal
@@ -337,18 +358,18 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 				proposal, providerErr = scopeProvider.DecideCrossScope(ctx, query)
 			}
 			if providerErr != nil {
-				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_validation", Status: "failed", Error: safeErrorFrom(providerErr), QueryShapeModel: queryShapeModel, InputTokens: scopeInput, OutputTokens: scopeOutput}); err != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_validation", Status: "failed", Error: safeErrorFrom(providerErr), QueryShapeProfile: queryShapeProfile, InputTokens: scopeInput, OutputTokens: scopeOutput}); err != nil {
 					return CrossScopeProposal{}, err
 				}
 				return CrossScopeProposal{}, providerErr
 			}
 			if validationErr := ValidateCrossScopeProposal(proposal, query); validationErr != nil {
-				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_validation", Status: "failed", Error: safeErrorFrom(validationErr), QueryShapeModel: queryShapeModel, InputTokens: scopeInput, OutputTokens: scopeOutput}); err != nil {
+				if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_validation", Status: "failed", Error: safeErrorFrom(validationErr), QueryShapeProfile: queryShapeProfile, InputTokens: scopeInput, OutputTokens: scopeOutput}); err != nil {
 					return CrossScopeProposal{}, err
 				}
 				return proposal, validationErr
 			}
-			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_validation", Status: "completed", QueryShapeModel: queryShapeModel, InputTokens: scopeInput, OutputTokens: scopeOutput}); err != nil {
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_validation", Status: "completed", QueryShapeProfile: queryShapeProfile, InputTokens: scopeInput, OutputTokens: scopeOutput}); err != nil {
 				return CrossScopeProposal{}, err
 			}
 			return proposal, nil
@@ -375,7 +396,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 				}
 				scope, err := ApplyCrossScopeProposal(proposal, query, tools.Snapshot)
 				if err != nil {
-					if debugErr := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_grounding", Status: "failed", Error: safeErrorFrom(err), QueryShapeModel: queryShapeModel}); debugErr != nil {
+					if debugErr := recordDebug(ctx, DebugTraceEvent{Type: DebugEventQueryShape, Operation: "scope_grounding", Status: "failed", Error: safeErrorFrom(err), QueryShapeProfile: queryShapeProfile}); debugErr != nil {
 						return debugErr
 					}
 					return err
@@ -449,7 +470,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		result.QueryShapeCorrectionStatus = queryShapeCorrectionStatus
 		if err := recordDebug(ctx, DebugTraceEvent{
 			Type: DebugEventQueryShape, Operation: "terminal", Status: string(queryShapeRoute),
-			QueryShapeRoute: queryShapeRoute, QueryShapeCorrectionStatus: queryShapeCorrectionStatus, QueryShapeModel: QueryShapeModelFromContext(ctx),
+			QueryShapeRoute: queryShapeRoute, QueryShapeCorrectionStatus: queryShapeCorrectionStatus, QueryShapeProfile: queryShapeProfileID(runner.Provider, ctx),
 		}); err != nil {
 			return err
 		}

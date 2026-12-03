@@ -12,7 +12,7 @@ import (
 )
 
 type delayedIntentProvider struct {
-	delay time.Duration
+	delay  time.Duration
 	intent aitrend.Intent
 }
 
@@ -25,9 +25,9 @@ func TestRunnerMeasuresFirstModelEventAfterInitialOperation(t *testing.T) {
 	delay := 15 * time.Millisecond
 	provider := delayedIntentProvider{delay: delay, intent: aitrend.Intent{
 		ContractVersion: aitrend.ContractVersionV1,
-		SubQueries: []aitrend.SubQuery{{ID: "go", Dimension: aitrend.DimensionTechnology, Expressions: []string{"go"}, Ranking: aitrend.RankingIntent{Metric: aitrend.MetricAverageDailyActiveJobs, Order: aitrend.OrderDescending, Limit: 1}}},
-		TimeRange: aitrend.TimeRange{Kind: aitrend.RangeAll},
-		Output: aitrend.OutputIntent{SeriesMetric: aitrend.SeriesMetricDailyActiveJobs, ChartType: aitrend.ChartTypeLine},
+		SubQueries:      []aitrend.SubQuery{{ID: "go", Dimension: aitrend.DimensionTechnology, Expressions: []string{"go"}, Ranking: aitrend.RankingIntent{Metric: aitrend.MetricAverageDailyActiveJobs, Order: aitrend.OrderDescending, Limit: 1}}},
+		TimeRange:       aitrend.TimeRange{Kind: aitrend.RangeAll},
+		Output:          aitrend.OutputIntent{SeriesMetric: aitrend.SeriesMetricDailyActiveJobs, ChartType: aitrend.ChartTypeLine},
 	}}
 	snapshot, err := LoadSnapshot(filepath.Join("testdata", "serving-snapshot-v1.json"))
 	if err != nil {

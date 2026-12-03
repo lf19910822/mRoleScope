@@ -5,16 +5,18 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"mrolescope/internal/config"
 )
 
 func TestParseAIAnalysisOperationAllowsOnlyFixedActions(t *testing.T) {
 	for _, arguments := range [][]string{
 		{"prepare-output-audit-diagnostic"},
 		{"prepare-trial"},
-		{"run-plus-output-audit-diagnostic"},
-		{"run-plus-trial"},
-		{"expand-plus"},
-		{"publish-plus"},
+		{"run-output-audit-diagnostic"},
+		{"run-trial"},
+		{"expand"},
+		{"publish"},
 		{"status"},
 	} {
 		if _, err := parseAIAnalysisOperation(arguments); err != nil {
@@ -26,11 +28,11 @@ func TestParseAIAnalysisOperationAllowsOnlyFixedActions(t *testing.T) {
 		nil,
 		{"qwen-plus"},
 		{"run-flash-trial"},
-		{"run-plus-trial", "qwen-flash"},
-		{"run-plus-trial", "--prompt", "anything"},
-		{"run-plus-trial", "--sql", "select 1"},
-		{"run-plus-trial", "--api-key", "not-a-key"},
-		{"run-plus-trial", "--body-id", "00000000-0000-4000-8000-000000000001"},
+		{"run-trial", "qwen-flash"},
+		{"run-trial", "--prompt", "anything"},
+		{"run-trial", "--sql", "select 1"},
+		{"run-trial", "--api-key", "not-a-key"},
+		{"run-trial", "--body-id", "00000000-0000-4000-8000-000000000001"},
 	} {
 		if _, err := parseAIAnalysisOperation(arguments); err == nil {
 			t.Fatalf("uncontrolled AI arguments were accepted: %q", arguments)
@@ -38,41 +40,55 @@ func TestParseAIAnalysisOperationAllowsOnlyFixedActions(t *testing.T) {
 	}
 }
 
-func TestParseAIReviewModelAllowsOnlyCurrentPlusTrial(t *testing.T) {
-	for _, arguments := range [][]string{{"plus"}} {
-		if _, err := parseAIReviewModel(arguments); err != nil {
-			t.Fatalf("fixed AI review arm %q rejected: %v", arguments, err)
-		}
+func TestWorkerJDAnalysisProfileFailsBeforeProviderOrDatabaseUse(t *testing.T) {
+	valid := config.Config{AIModelRegistryJSON: `{
+  "version":"v1",
+  "profiles":[{"id":"jd-v1","version":"v1","provider":"qwen-compatible","model":"qwen-next","capabilities":{"strict_schema":true,"tool_calling":false,"streaming_text":false,"non_streaming_text":true,"usage_reporting":true},"limits":{"max_input_tokens":9000,"max_output_tokens":4000},"pricing":{"version":"2026-12","input_nano_rmb_per_token":700,"output_nano_rmb_per_token":1800}}],
+  "bindings":{"jd-analysis":"jd-v1"}
+}`}
+	profile, err := workerJDAnalysisModelProfile(valid)
+	if err != nil || profile.ID != "jd-v1" || profile.Model != "qwen-next" {
+		t.Fatalf("worker model profile = %#v, %v", profile, err)
+	}
+
+	invalid := valid
+	invalid.AIModelRegistryJSON = strings.Replace(invalid.AIModelRegistryJSON, `"jd-analysis":"jd-v1"`, `"trend.classifier":"jd-v1"`, 1)
+	if _, err := workerJDAnalysisModelProfile(invalid); err == nil {
+		t.Fatal("missing jd-analysis binding was accepted before provider construction")
+	}
+}
+
+func TestParseAIReviewArgumentsRejectModelSelection(t *testing.T) {
+	if err := parseAIReviewArguments(nil); err != nil {
+		t.Fatalf("argument-free review rejected: %v", err)
 	}
 	for _, arguments := range [][]string{
-		nil,
+		{"plus"},
 		{"flash"},
 		{"qwen-plus"},
 		{"plus", "--body-id", "00000000-0000-4000-8000-000000000001"},
 		{"plus", "--sql", "select 1"},
 		{"plus", "--reviewer", "someone"},
 	} {
-		if _, err := parseAIReviewModel(arguments); err == nil {
+		if err := parseAIReviewArguments(arguments); err == nil {
 			t.Fatalf("uncontrolled AI review arguments were accepted: %q", arguments)
 		}
 	}
 }
 
-func TestParseAIOutputAuditModelAllowsOnlyCurrentPlusTrial(t *testing.T) {
-	for _, arguments := range [][]string{{"plus"}} {
-		if _, err := parseAIOutputAuditModel(arguments); err != nil {
-			t.Fatalf("fixed AI output-audit arm %q rejected: %v", arguments, err)
-		}
+func TestParseAIOutputAuditArgumentsRejectModelSelection(t *testing.T) {
+	if err := parseAIOutputAuditArguments(nil); err != nil {
+		t.Fatalf("argument-free output audit rejected: %v", err)
 	}
 	for _, arguments := range [][]string{
-		nil,
+		{"plus"},
 		{"flash"},
 		{"qwen-plus"},
 		{"plus", "--path", "/var/lib/mrolescope/ai-output-audit"},
 		{"plus", "--attempt", "1"},
 		{"plus", "--sql", "select 1"},
 	} {
-		if _, err := parseAIOutputAuditModel(arguments); err == nil {
+		if err := parseAIOutputAuditArguments(arguments); err == nil {
 			t.Fatalf("uncontrolled AI output-audit arguments were accepted: %q", arguments)
 		}
 	}
@@ -111,7 +127,7 @@ func TestRunAIOutputAuditSafeCommandsAreAvailableWithoutTerminalAndRejectExtraAr
 
 func TestRunAIAnalysisTrialWithoutCredentialFailsBeforeDatabaseInitialization(t *testing.T) {
 	if os.Getenv("GO_WANT_AI_MISSING_CREDENTIAL_HELPER") == "1" {
-		runAIAnalysis([]string{"run-plus-trial"})
+		runAIAnalysis([]string{"run-trial"})
 		return
 	}
 

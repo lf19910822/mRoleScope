@@ -25,6 +25,8 @@ grep -Fq -- "-case-ids E01,C01,R01,M01,U01,D01" "$helper" \
   || die 'trend sample IDs are not fixed'
 grep -Fq -- "-case-ids G01,O01,M01" "$helper" \
   || die 'Agent sample IDs are not fixed'
+grep -Fq -- '-profile "${MROLESCOPE_AI_EVALUATION_PROFILE:-}"' "$helper" \
+  || die 'real-provider sample runs must receive only the approved evaluation profile'
 if grep -Fq 'exec compose' "$helper"; then
   die 'AI evaluation helper must call the compose shell function without exec'
 fi
@@ -61,6 +63,11 @@ for service in ai-trend-evaluation ai-agent-evaluation; do
   grep -Fqx '    read_only: true' <<<"$block" || die "${service} must be read-only"
   grep -Fqx '    entrypoint: ["/usr/local/bin/mrolescope-ai-evaluation"]' <<<"$block" || die "${service} must override the worker entrypoint"
   grep -Fqx '      - "-provider"' <<<"$block" || die "${service} must pass flags to the evaluation binary"
+  grep -Fqx '      - "-profile"' <<<"$block" || die "${service} must pass an approved profile to the evaluation binary"
+  grep -Fqx '      MROLESCOPE_AI_MODEL_REGISTRY_JSON: ${MROLESCOPE_AI_MODEL_REGISTRY_JSON:-}' <<<"$block" \
+    || die "${service} must receive the root-owned model-profile registry"
+  grep -Fqx '      MROLESCOPE_AI_EVALUATION_PROFILE: ${MROLESCOPE_AI_EVALUATION_PROFILE:-}' <<<"$block" \
+    || die "${service} must receive only the approved evaluation profile selector"
   grep -Fqx '        source: /var/lib/mrolescope/ai-evaluation' <<<"$block" || die "${service} report path is not fixed"
   for variable in \
     MROLESCOPE_LANGFUSE_EVALUATION_ENABLED \

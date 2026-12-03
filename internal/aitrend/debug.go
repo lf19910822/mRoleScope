@@ -36,7 +36,11 @@ type DebugTraceEvent struct {
 	ExportErrorCode            string                     `json:"upload_error_code,omitempty"`
 	QueryShapeRoute            QueryShapeRoute            `json:"query_shape_route,omitempty"`
 	QueryShapeCorrectionStatus QueryShapeCorrectionStatus `json:"query_shape_correction_status,omitempty"`
-	QueryShapeModel            string                     `json:"query_shape_model,omitempty"`
+	QueryShapeProfile          string                     `json:"query_shape_profile,omitempty"`
+	ModelProfileID             string                     `json:"model_profile_id,omitempty"`
+	ModelProfileVersion        string                     `json:"model_profile_version,omitempty"`
+	ModelProfileModel          string                     `json:"model_profile_model,omitempty"`
+	ModelProfileSHA256         string                     `json:"model_profile_sha256,omitempty"`
 	InputTokens                int                        `json:"input_tokens,omitempty"`
 	OutputTokens               int                        `json:"output_tokens,omitempty"`
 }
@@ -117,7 +121,11 @@ func (recorder *DebugTraceRecorder) Record(event DebugTraceEvent) error {
 	event.Params = redactDebugJSON(event.Params)
 	event.Result = redactDebugJSON(event.Result)
 	event.Body = redactDebugJSON(event.Body)
-	event.QueryShapeModel = normalizeQueryShapeModel(event.QueryShapeModel)
+	event.QueryShapeProfile = boundedProfileIdentity(event.QueryShapeProfile, 64)
+	event.ModelProfileID = boundedProfileIdentity(event.ModelProfileID, 64)
+	event.ModelProfileVersion = boundedProfileIdentity(event.ModelProfileVersion, 128)
+	event.ModelProfileModel = boundedProfileIdentity(event.ModelProfileModel, 128)
+	event.ModelProfileSHA256 = boundedProfileIdentity(event.ModelProfileSHA256, 64)
 	if event.InputTokens < 0 {
 		event.InputTokens = 0
 	}
@@ -142,6 +150,14 @@ func (recorder *DebugTraceRecorder) Record(event DebugTraceEvent) error {
 	recorder.sequence = event.Sequence
 	recorder.bytes += len(encoded)
 	return nil
+}
+
+func boundedProfileIdentity(value string, maximum int) string {
+	value = strings.TrimSpace(value)
+	if len(value) > maximum {
+		return ""
+	}
+	return value
 }
 
 var debugSecretKeys = map[string]struct{}{

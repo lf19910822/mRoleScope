@@ -8,6 +8,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"mrolescope/internal/aimodel"
 )
 
 var (
@@ -19,8 +21,12 @@ var (
 // client receives a transient, CVM-resident input and never receives a source
 // URL, COS object, metadata record, or complete dictionary.
 type AISemanticProcessor struct {
-	Repository                   *Repository
-	Runner                       AIModelAttemptRunner
+	Repository *Repository
+	Runner     AIModelAttemptRunner
+	// ModelProfile is required by production Worker paths. Tests that exercise
+	// deterministic mapping without a provider may leave it empty, but no
+	// profile-bound budget or output-audit operation may do so.
+	ModelProfile                 aimodel.Profile
 	RequirePersistentTrialBudget bool
 	// OutputAudit is supplied only by the fixed Plus candidate runtime. It is
 	// intentionally absent from published analysis and historical comparisons.
@@ -38,9 +44,12 @@ type AIProcessSummary struct {
 }
 
 type aiProcessingConfiguration struct {
-	ID     string
-	Model  string
-	Status string
+	ID                  string
+	Model               string
+	ModelProfileID      string
+	ModelProfileVersion string
+	ModelProfileSHA256  string
+	Status              string
 }
 
 type aiAnalysisWork struct {
@@ -92,7 +101,12 @@ func (processor AISemanticProcessor) ProcessPending(ctx context.Context, configu
 	}
 	defer release()
 
-	configuration, err := processor.Repository.loadAIProcessingConfiguration(ctx, configurationID)
+	var expectedProfile *aimodel.Profile
+	if processor.ModelProfile.ID != "" {
+		profile := processor.ModelProfile.Snapshot()
+		expectedProfile = &profile
+	}
+	configuration, err := processor.Repository.loadAIProcessingConfiguration(ctx, configurationID, expectedProfile)
 	if err != nil {
 		return AIProcessSummary{}, err
 	}
@@ -166,7 +180,10 @@ func (processor AISemanticProcessor) processWork(ctx context.Context, configurat
 	runner := processor.Runner
 	runner.InitialAttemptCount = work.AttemptCount
 	if processor.RequirePersistentTrialBudget {
-		budget, err := processor.Repository.NewPersistentAITrialBudget(ctx, configuration.ID)
+		if processor.ModelProfile.ID == "" {
+			return NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+		}
+		budget, err := processor.Repository.NewPersistentAITrialBudgetForProfile(ctx, configuration.ID, processor.ModelProfile)
 		if err != nil {
 			return err
 		}
@@ -233,17 +250,38 @@ func (processor AISemanticProcessor) processWork(ctx context.Context, configurat
 }
 
 func (processor AISemanticProcessor) requiresOutputAudit(configuration aiProcessingConfiguration) bool {
-	return processor.RequireOutputAudit && configuration.Model == "qwen-plus" && configuration.Status == "candidate"
+	if !processor.RequireOutputAudit || configuration.Status != "candidate" {
+		return false
+	}
+	return processor.ModelProfile.ID != "" &&
+		configuration.ModelProfileID == processor.ModelProfile.ID &&
+		configuration.ModelProfileVersion == processor.ModelProfile.Version &&
+		configuration.ModelProfileSHA256 == processor.ModelProfile.SHA256
 }
 
-func (repository *Repository) loadAIProcessingConfiguration(ctx context.Context, configurationID string) (aiProcessingConfiguration, error) {
+func (repository *Repository) loadAIProcessingConfiguration(ctx context.Context, configurationID string, expectedProfile *aimodel.Profile) (aiProcessingConfiguration, error) {
 	var configuration aiProcessingConfiguration
-	err := repository.pool.QueryRow(ctx, `
-SELECT id::text, model, status::text
+	query := `
+SELECT id::text, model,
+       COALESCE(model_profile_id, ''), COALESCE(model_profile_version, ''), COALESCE(model_profile_sha256, ''),
+       status::text
 FROM ai_analysis_configurations
 WHERE id = $1
-  AND model = 'qwen-plus'
-  AND status IN ('candidate', 'published')`, configurationID).Scan(&configuration.ID, &configuration.Model, &configuration.Status)
+  AND status IN ('candidate', 'published')`
+	arguments := []any{configurationID}
+	if expectedProfile != nil {
+		query += `
+  AND model = $2
+  AND model_profile_id = $3
+  AND model_profile_version = $4
+  AND model_profile_sha256 = $5`
+		arguments = append(arguments, expectedProfile.Model, expectedProfile.ID, expectedProfile.Version, expectedProfile.SHA256)
+	}
+	err := repository.pool.QueryRow(ctx, query, arguments...).Scan(
+		&configuration.ID, &configuration.Model,
+		&configuration.ModelProfileID, &configuration.ModelProfileVersion, &configuration.ModelProfileSHA256,
+		&configuration.Status,
+	)
 	if err != nil {
 		return aiProcessingConfiguration{}, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
 	}

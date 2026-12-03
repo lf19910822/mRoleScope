@@ -106,7 +106,7 @@ func TestQwenIntentProviderToolTurnRoundTrip(t *testing.T) {
 		}, 21, 13)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	turn, err := provider.PlanTrendTools(context.Background(), "使用最多的编程语言是什么", nil, nil)
 	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolListTechnologyCategories || turn.InputTokens != 12 || turn.OutputTokens != 8 {
 		t.Fatalf("first turn = %#v err=%v", turn, err)
@@ -166,7 +166,7 @@ func TestQwenDoesNotExposeCrossToolAfterTrendSummary(t *testing.T) {
 		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-agent-v1","response_modes":["trend"],"trend_intent":{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"java","dimension":"technology","expressions":["java"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":1}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}}`}, 4, 2)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	history := []ToolConversation{{Calls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[]`)}}, Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Payload: json.RawMessage(`[]`), Available: true}}}}
 	turn, err := provider.FinalizeAgent(withCrossRequired(context.Background(), true), "上海 Java 岗位有多少", nil, history)
 	if err != nil || len(turn.Intent) == 0 {
@@ -197,7 +197,7 @@ func TestQwenFinalizesAfterRankTrendValues(t *testing.T) {
 		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-agent-v1","response_modes":["trend"],"trend_intent":{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"projects","dimension":"project","expressions":["*"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":8}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}}`}, 4, 2)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	history := []ToolConversation{{
 		Calls:   []ToolCall{{ID: "rank", Name: ToolRankTrendValues, Params: json.RawMessage(`{"dimension":"project","range":"month","metric":"avg_daily_active_jobs","limit":8,"sub_query_id":"projects"}`)}},
 		Results: []ToolCallResult{{Name: ToolRankTrendValues, Payload: json.RawMessage(`[{"value":"alpha","label":"Alpha","avg_daily_active_jobs":3}]`), Available: true}},
@@ -225,7 +225,7 @@ func TestQwenIntentProviderAddsRepairInstructionAfterModelCorrectableToolError(t
 		}}}, 4, 2)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	history := []ToolConversation{{
 		Calls:   []ToolCall{{ID: "bad-category", Name: ToolListCategoryValues, Params: json.RawMessage(`{"category":"database"}`)}},
 		Results: []ToolCallResult{{Name: ToolListCategoryValues, Available: false, SafeError: &SafeError{Code: ErrorInvalidValue, Field: "category", Message: "technology category must be a current formal category value or label"}}},
@@ -253,7 +253,7 @@ func TestQwenIntentProviderDoesNotTreatBackendFailureAsParameterCorrection(t *te
 		}}}, 4, 2)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	history := []ToolConversation{{
 		Calls:   []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[]`)}},
 		Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Available: false, SafeError: &SafeError{Code: ErrorBackendFailure, Field: "serving", Message: "tool execution failed"}}},
@@ -280,7 +280,7 @@ func TestQwenIntentProviderClassifiesServiceModesWithStrictNoToolRequest(t *test
 		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-service-mode-v1","service_tags":["guidance","trend"]}`}, 41, 8)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	classification, input, output, err := provider.ClassifyServiceModes(context.Background(), "比较 Go 和 Python，并说明如何修改")
 	if err != nil || input != 41 || output != 8 || len(classification.ServiceTags) != 2 || classification.ServiceTags[0] != ServiceTagTrend || classification.ServiceTags[1] != ServiceTagGuidance {
 		t.Fatalf("classification=%#v usage=%d/%d err=%v", classification, input, output, err)
@@ -289,12 +289,12 @@ func TestQwenIntentProviderClassifiesServiceModesWithStrictNoToolRequest(t *test
 
 func TestQwenIntentProviderQueryRouteAndCrossScopeProfiles(t *testing.T) {
 	tests := []struct {
-		name   string
-		model  string
-		format string
+		name      string
+		profileID string
+		model     string
 	}{
-		{name: "plus JSON object", model: qwenQueryShapeModel, format: "json_object"},
-		{name: "flash flat strict schemas", model: qwenQueryShapeFlashModel, format: "json_schema"},
+		{name: "bound profile", model: "qwen-plus"},
+		{name: "controlled flash profile", profileID: "flash-v1", model: "qwen3.7-flash"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -311,30 +311,26 @@ func TestQwenIntentProviderQueryRouteAndCrossScopeProfiles(t *testing.T) {
 				if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
 					t.Fatal(err)
 				}
-				if body.Model != test.model || len(body.Tools) != 0 || body.Max != nil || body.Format.Type != test.format || len(body.Messages) != 2 {
+				if body.Model != test.model || len(body.Tools) != 0 || body.Max == nil || body.Format.Type != "json_schema" || len(body.Messages) != 2 {
 					t.Fatalf("request %d profile = %#v", requests, body)
 				}
-				if test.format == "json_schema" {
-					if body.Format.JSONSchema == nil || !body.Format.JSONSchema.Strict {
-						t.Fatalf("flash request %d lacks strict schema: %#v", requests, body.Format)
+				if body.Format.JSONSchema == nil || !body.Format.JSONSchema.Strict {
+					t.Fatalf("request %d lacks strict schema: %#v", requests, body.Format)
+				}
+				if strings.Contains(string(body.Format.JSONSchema.Schema), `"if"`) || strings.Contains(string(body.Format.JSONSchema.Schema), `"then"`) || strings.Contains(string(body.Format.JSONSchema.Schema), `"allOf"`) {
+					t.Fatalf("request %d contains a conditional union: %s", requests, body.Format.JSONSchema.Schema)
+				}
+				for _, forbidden := range []string{`"statistic"`, `"order"`, `"limit"`, `"independent_curves"`, `"id"`, `"sql"`} {
+					if strings.Contains(string(body.Format.JSONSchema.Schema), forbidden) {
+						t.Fatalf("request %d exposed execution field %s: %s", requests, forbidden, body.Format.JSONSchema.Schema)
 					}
-					if strings.Contains(string(body.Format.JSONSchema.Schema), `"if"`) || strings.Contains(string(body.Format.JSONSchema.Schema), `"then"`) || strings.Contains(string(body.Format.JSONSchema.Schema), `"allOf"`) {
-						t.Fatalf("flash request %d contains a conditional union: %s", requests, body.Format.JSONSchema.Schema)
-					}
-					for _, forbidden := range []string{`"statistic"`, `"order"`, `"limit"`, `"independent_curves"`, `"id"`, `"sql"`} {
-						if strings.Contains(string(body.Format.JSONSchema.Schema), forbidden) {
-							t.Fatalf("flash request %d exposed execution field %s: %s", requests, forbidden, body.Format.JSONSchema.Schema)
-						}
-					}
-					wantSchema := QueryRouteContractVersionV1
-					if requests == 2 {
-						wantSchema = CrossScopeContractVersionV1
-					}
-					if body.Format.JSONSchema.Name != wantSchema {
-						t.Fatalf("flash request %d schema=%q want=%q", requests, body.Format.JSONSchema.Name, wantSchema)
-					}
-				} else if body.Format.JSONSchema != nil {
-					t.Fatalf("plus request %d unexpectedly sent a schema: %#v", requests, body.Format)
+				}
+				wantSchema := QueryRouteContractVersionV1
+				if requests == 2 {
+					wantSchema = CrossScopeContractVersionV1
+				}
+				if body.Format.JSONSchema.Name != wantSchema {
+					t.Fatalf("request %d schema=%q want=%q", requests, body.Format.JSONSchema.Name, wantSchema)
 				}
 				if requests == 1 {
 					if !strings.Contains(body.Messages[0].Content, "查询路由") {
@@ -350,8 +346,8 @@ func TestQwenIntentProviderQueryRouteAndCrossScopeProfiles(t *testing.T) {
 			}))
 			defer server.Close()
 
-			provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
-			ctx, err := WithQueryShapeModel(context.Background(), test.model)
+			provider := testQwenIntentProvider(t, server)
+			ctx, err := WithQueryShapeProfile(context.Background(), test.profileID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -382,7 +378,7 @@ func TestQwenIntentProviderSendsOnlyServerAuthoredRouteCorrection(t *testing.T) 
 	}))
 	defer server.Close()
 
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	route, err := provider.DecideQueryRoute(context.Background(), "后台岗位主要用了哪些技术？", &QueryShapeCorrection{Evidence: []QueryShapeEvidence{
 		{UserTerm: "后台", Dimension: DimensionJobFamily, Role: QueryShapeEvidenceFilter},
 		{UserTerm: "主要用了哪些技术", Dimension: DimensionTechnology, Role: QueryShapeEvidenceGroup},
@@ -440,8 +436,8 @@ func TestQwenIntentProviderQueryRouteModelStaysScopedToRouteAndScopeTurns(t *tes
 	}))
 	defer server.Close()
 
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
-	flashContext, err := WithQueryShapeModel(context.Background(), qwenQueryShapeFlashModel)
+	provider := testQwenIntentProvider(t, server)
+	flashContext, err := WithQueryShapeProfile(context.Background(), "flash-v1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,19 +461,19 @@ func TestQwenIntentProviderQueryRouteModelStaysScopedToRouteAndScopeTurns(t *tes
 		t.Fatalf("default route: %v", err)
 	}
 	wantModels := []string{
-		qwenQueryShapeFlashModel, qwenQueryShapeFlashModel,
-		qwenQueryShapeModel, qwenQueryShapeModel, qwenQueryShapeModel, qwenQueryShapeModel,
+		"qwen3.7-flash", "qwen3.7-flash",
+		"qwen-plus", "qwen-plus", "qwen-plus", "qwen-plus",
 	}
 	if !slices.Equal(models, wantModels) {
 		t.Fatalf("models=%#v want=%#v", models, wantModels)
 	}
 	wantProfiles := []requestProfile{
-		{model: qwenQueryShapeFlashModel, format: "json_schema", schemaName: QueryRouteContractVersionV1, strict: true},
-		{model: qwenQueryShapeFlashModel, format: "json_schema", schemaName: CrossScopeContractVersionV1, strict: true},
-		{model: qwenQueryShapeModel, format: "json_schema", schemaName: ServiceModeContractVersionV1, strict: true, hasMax: true},
-		{model: qwenQueryShapeModel, hasTools: true, hasMax: true},
-		{model: qwenQueryShapeModel, format: "json_schema", schemaName: AgentContractVersionV1, strict: true, hasMax: true},
-		{model: qwenQueryShapeModel, format: "json_object"},
+		{model: "qwen3.7-flash", format: "json_schema", schemaName: QueryRouteContractVersionV1, strict: true, hasMax: true},
+		{model: "qwen3.7-flash", format: "json_schema", schemaName: CrossScopeContractVersionV1, strict: true, hasMax: true},
+		{model: "qwen-plus", format: "json_schema", schemaName: ServiceModeContractVersionV1, strict: true, hasMax: true},
+		{model: "qwen-plus", hasTools: true, hasMax: true},
+		{model: "qwen-plus", format: "json_schema", schemaName: AgentContractVersionV1, strict: true, hasMax: true},
+		{model: "qwen-plus", format: "json_schema", schemaName: QueryRouteContractVersionV1, strict: true, hasMax: true},
 	}
 	if !slices.Equal(profiles, wantProfiles) {
 		t.Fatalf("profiles=%#v want=%#v", profiles, wantProfiles)
@@ -489,7 +485,7 @@ func TestQwenIntentProviderRejectsExecutionFieldsInCrossScope(t *testing.T) {
 		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-cross-scope-v1","sub_queries":[{"filters":[{"dimension":"job_family","user_term":"后台","role":"include"}],"group_by":{"dimension":"technology","user_term":"主要用了哪些技术"},"statistic":"current_effective_jobs"}]}`}, 5, 3)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	if _, err := provider.DecideCrossScope(context.Background(), "后台岗位主要用了哪些技术？"); err == nil {
 		t.Fatal("cross scope execution field was accepted")
 	}
@@ -500,7 +496,7 @@ func TestQwenIntentProviderRejectsExecutionFieldsInRoute(t *testing.T) {
 		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-query-route-v1","route":"ordinary","limit":8}`}, 5, 3)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	if _, err := provider.DecideQueryRoute(context.Background(), "C++ 的岗位数量趋势", nil); err == nil {
 		t.Fatal("route execution field was accepted")
 	}
@@ -512,7 +508,7 @@ func TestQwenIntentProviderMapsQueryRouteEmptyInvalidAndTimeoutResponses(t *test
 			writeQwenResponse(writer, map[string]any{"content": ""}, 2, 1)
 		}))
 		defer server.Close()
-		provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+		provider := testQwenIntentProvider(t, server)
 		_, _, _, err := provider.DecideQueryRouteUsage(context.Background(), "C++ 的岗位数量趋势", nil)
 		if contractErr, ok := err.(*ContractError); !ok || contractErr.Code != ErrorMissingField || contractErr.Field != "query_route" {
 			t.Fatalf("err = %#v", err)
@@ -523,7 +519,7 @@ func TestQwenIntentProviderMapsQueryRouteEmptyInvalidAndTimeoutResponses(t *test
 			writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-query-route-v1","route":"unsupported"}`}, 2, 1)
 		}))
 		defer server.Close()
-		provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+		provider := testQwenIntentProvider(t, server)
 		_, _, _, err := provider.DecideQueryRouteUsage(context.Background(), "C++ 的岗位数量趋势", nil)
 		if contractErr, ok := err.(*ContractError); !ok || contractErr.Code != ErrorInvalidEnum || contractErr.Field != "route" {
 			t.Fatalf("err = %#v", err)
@@ -534,7 +530,7 @@ func TestQwenIntentProviderMapsQueryRouteEmptyInvalidAndTimeoutResponses(t *test
 			time.Sleep(100 * time.Millisecond)
 		}))
 		defer server.Close()
-		provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+		provider := testQwenIntentProvider(t, server)
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 		defer cancel()
 		_, _, _, err := provider.DecideQueryRouteUsage(ctx, "C++ 的岗位数量趋势", nil)
@@ -561,7 +557,7 @@ func TestQwenIntentProviderUsesServerDeterminedServiceTagsInPlannerPrompt(t *tes
 		}}}, 4, 2)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	ctx := withServiceTags(context.Background(), []ServiceTag{ServiceTagTrend, ServiceTagGuidance})
 	turn, err := provider.PlanTrendTools(ctx, "比较 Go 并说明如何修改", nil, nil)
 	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolBatchTrendSummary {
@@ -586,7 +582,7 @@ func TestQwenIntentProviderSendsTrendSpecificAgentSchema(t *testing.T) {
 		writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-agent-v1","response_modes":["trend"],"trend_intent":{"contract_version":"ai-trend-draft-v1","sub_queries":[{"id":"databases","dimension":"technology","expressions":["mysql"],"ranking":{"metric":"avg_daily_active_jobs","order":"desc","limit":1}}],"time_range":{"kind":"month"},"output":{"series_metric":"daily_active_jobs","chart_type":"line"}}}`}, 4, 2)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	history := []ToolConversation{{
 		Calls:   []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[{"dimension":"technology","value":"mysql","range":"month"}]`)}},
 		Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Available: true, Payload: json.RawMessage(`[{"curve":{"dimension":"technology","value":"mysql"},"average_daily_active_jobs":12}]`)}},
@@ -623,7 +619,7 @@ func TestQwenIntentProviderRequestsEvidenceAfterInitialTrendContractCorrection(t
 		}}}, 4, 2)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	correction := &ContractError{Code: ErrorMissingField, Field: "trend_intent", Message: "trend mode requires a trend Intent"}
 	turn, err := provider.PlanTrendTools(withServiceTags(context.Background(), []ServiceTag{ServiceTagTrend}), "哪些数据库正在被使用？", correction, nil)
 	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolBatchTrendSummary {
@@ -672,7 +668,7 @@ func TestQwenIntentProviderMapsClassificationFailures(t *testing.T) {
 				_, _ = writer.Write([]byte(test.body))
 			}))
 			defer server.Close()
-			provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+			provider := testQwenIntentProvider(t, server)
 			_, _, _, err := provider.ClassifyServiceModes(context.Background(), "你好")
 			if err == nil {
 				t.Fatal("classification failure was accepted")
@@ -690,7 +686,7 @@ func TestQwenIntentProviderPropagatesClassificationTimeout(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 	defer cancel()
 	_, _, _, err := provider.ClassifyServiceModes(ctx, "你好")
@@ -710,7 +706,7 @@ func TestQwenIntentProviderKeepsToolCallsWhenMessageAlsoHasText(t *testing.T) {
 		}, 10, 4)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	turn, err := provider.PlanTrendTools(context.Background(), "哪些项目岗位最多？并说明怎么修改", nil, nil)
 	if err != nil || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != ToolListAvailableValues {
 		t.Fatalf("turn = %#v err=%v", turn, err)
@@ -738,7 +734,7 @@ func TestQwenPlannerRejectsStructuredFinalPayloadAlongsideToolCalls(t *testing.T
 		}, 12, 8)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	turn, err := provider.PlanTrendTools(context.Background(), "哪些数据库正在使用？", nil, nil)
 	contractErr, ok := err.(*ContractError)
 	if !ok || contractErr.Code != ErrorInvalidCombination || contractErr.Phase != AgentTurnPhasePlanning || turn.InputTokens != 12 || turn.OutputTokens != 8 {
@@ -764,7 +760,7 @@ func TestQwenFinalizerRejectsToolCalls(t *testing.T) {
 		}}}, 12, 8)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	turn, err := provider.FinalizeAgent(context.Background(), "哪些数据库正在使用？", nil, []ToolConversation{{
 		Calls:   []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: json.RawMessage(`[]`)}},
 		Results: []ToolCallResult{{Name: ToolBatchTrendSummary, Available: true, Payload: json.RawMessage(`[{"curve":{"dimension":"technology","value":"mysql"},"average_daily_active_jobs":12}]`)}},
@@ -780,7 +776,7 @@ func TestQwenIntentProviderFallsBackToGuidanceForInitialPlainText(t *testing.T) 
 		writeQwenResponse(writer, map[string]any{"content": "你好，我可以帮助你分析趋势。"}, 11, 7)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	turn, err := provider.FinalizeAgent(context.Background(), "你好", nil, nil)
 	if err != nil || string(turn.Intent) != `{"contract_version":"ai-trend-agent-v1","response_modes":["guidance"]}` || turn.InputTokens != 11 || turn.OutputTokens != 7 {
 		t.Fatalf("turn = %#v err=%v", turn, err)

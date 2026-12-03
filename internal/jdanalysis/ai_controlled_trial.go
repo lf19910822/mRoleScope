@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"mrolescope/internal/aimodel"
 )
 
 const (
@@ -27,105 +29,117 @@ const (
 	AISpanContractVersionV1 = "ai-span-contract-v1"
 )
 
-// AIOutputAuditDiagnosticPreparation exposes only the Plus candidate and its
-// frozen five-body membership. No Flash configuration is created, selected or
-// budgeted by this preparation.
-type AIOutputAuditDiagnosticPreparation struct {
+// AIControlledTrialPreparation is the profile-bound result used by new Worker
+// operations. It has no model-family assumption.
+type AIControlledTrialPreparation struct {
+	BudgetGroupID         string
 	BodyContentVersionIDs []string
-	Plus                  AIConfiguration
-	PlusQueued            int
+	Configuration         AIConfiguration
+	Queued                int
 	Reused                bool
 }
 
-// PrepareControlledAITrial is the only preparation path intended for the
-// remote worker. It has no model, body, prompt, schema, SQL, price, or
-// configuration arguments: every non-secret contract value is resolved from
-// reviewed in-image assets and the one published deterministic baseline.
-func (repository *Repository) PrepareControlledAITrial(ctx context.Context, workspaceID string) (AIPlusTrialPreparation, error) {
+// AIControlledOutputAuditDiagnosticPreparation is the profile-bound
+// diagnostic preparation result used by new controlled Worker operations.
+type AIControlledOutputAuditDiagnosticPreparation struct {
+	BodyContentVersionIDs []string
+	Configuration         AIConfiguration
+	Queued                int
+	Reused                bool
+}
+
+// PrepareControlledAITrialForProfile prepares a candidate from the approved
+// profile snapshot supplied by the Worker bootstrap, rather than a model name.
+func (repository *Repository) PrepareControlledAITrialForProfile(ctx context.Context, workspaceID string, modelProfile aimodel.Profile) (AIControlledTrialPreparation, error) {
 	technologyConfigurationID, err := repository.PublishedConfigurationID(ctx)
 	if err != nil {
-		return AIPlusTrialPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
+		return AIControlledTrialPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
 	}
-	plusProfile, err := QwenPlusTrialProfileForBeijingWorkspace(workspaceID)
+	requestProfile, err := QwenRequestProfileForModelProfile(workspaceID, modelProfile)
 	if err != nil {
-		return AIPlusTrialPreparation{}, err
+		return AIControlledTrialPreparation{}, err
 	}
-	return repository.PrepareAIPlusTrial(ctx, AIPlusTrialPreparationInput{
-		Plus: controlledAITrialConfigurationInput(technologyConfigurationID, plusProfile, QwenPlusTrialPricingProfile()),
+	pricingProfile, err := AITrialPricingProfileForModelProfile(modelProfile)
+	if err != nil {
+		return AIControlledTrialPreparation{}, err
+	}
+	prepared, err := repository.PrepareAITrial(ctx, AITrialPreparationInput{
+		Configuration: controlledAIConfigurationInputForModelProfile(technologyConfigurationID, requestProfile, pricingProfile, modelProfile, controlledAIInputContractSHA256(), AIControlledConfigurationCreator),
 	})
+	if err != nil {
+		return AIControlledTrialPreparation{}, err
+	}
+	return AIControlledTrialPreparation{
+		BudgetGroupID:         prepared.BudgetGroupID,
+		BodyContentVersionIDs: prepared.BodyContentVersionIDs,
+		Configuration:         prepared.Configuration,
+		Queued:                prepared.Queued,
+		Reused:                prepared.Reused,
+	}, nil
 }
 
-// PrepareControlledAIOutputAuditDiagnostic freezes a fresh, Plus-only
-// five-body diagnostic. It is intentionally separate from the formal
-// baseline trial and has no caller-controlled sample, model, prompt, or body
-// selection.
-func (repository *Repository) PrepareControlledAIOutputAuditDiagnostic(ctx context.Context, workspaceID string) (AIOutputAuditDiagnosticPreparation, error) {
+// PrepareControlledAIOutputAuditDiagnosticForProfile creates a fresh,
+// profile-bound diagnostic candidate. It is intentionally separate from the
+// historical baseline helper so a future approved profile never reuses a
+// candidate whose identity or pricing snapshot differs.
+func (repository *Repository) PrepareControlledAIOutputAuditDiagnosticForProfile(ctx context.Context, workspaceID string, modelProfile aimodel.Profile) (AIControlledOutputAuditDiagnosticPreparation, error) {
 	technologyConfigurationID, err := repository.PublishedConfigurationID(ctx)
 	if err != nil {
-		return AIOutputAuditDiagnosticPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
+		return AIControlledOutputAuditDiagnosticPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
 	}
-	plusProfile, err := QwenPlusTrialProfileForBeijingWorkspace(workspaceID)
+	requestProfile, err := QwenRequestProfileForModelProfile(workspaceID, modelProfile)
 	if err != nil {
-		return AIOutputAuditDiagnosticPreparation{}, err
+		return AIControlledOutputAuditDiagnosticPreparation{}, err
 	}
-	return repository.prepareControlledAIOutputAuditDiagnostic(ctx,
-		controlledAIOutputAuditDiagnosticConfigurationInput(technologyConfigurationID, plusProfile, QwenPlusTrialPricingProfile()),
+	pricingProfile, err := AITrialPricingProfileForModelProfile(modelProfile)
+	if err != nil {
+		return AIControlledOutputAuditDiagnosticPreparation{}, err
+	}
+	prepared, err := repository.prepareProfileBoundAIOutputAuditDiagnostic(ctx,
+		controlledAIConfigurationInputForModelProfile(technologyConfigurationID, requestProfile, pricingProfile, modelProfile, controlledAIOutputAuditDiagnosticInputContractSHA256(), AIControlledOutputAuditDiagnosticCreator),
 	)
+	if err != nil {
+		return AIControlledOutputAuditDiagnosticPreparation{}, err
+	}
+	return prepared, nil
 }
 
-// ControlledAITrialConfigurationID resolves only the exact in-image contract
-// for the current published deterministic baseline. It deliberately has no
-// "latest candidate" behavior, so an unrelated experiment cannot be executed,
-// expanded, or published by a fixed operation.
-func (repository *Repository) ControlledAIPlusTrialConfigurationID(ctx context.Context, workspaceID string) (string, error) {
-	technologyConfigurationID, err := repository.PublishedConfigurationID(ctx)
-	if err != nil {
-		return "", NewSafeAIError(AISafeErrorConfigurationInvalid, err)
-	}
-	profile, err := QwenPlusTrialProfileForBeijingWorkspace(workspaceID)
+// ControlledAITrialConfigurationIDForProfile resolves one exact frozen
+// profile-derived candidate. It never searches for an arbitrary model or a
+// latest configuration.
+func (repository *Repository) ControlledAITrialConfigurationIDForProfile(ctx context.Context, workspaceID string, modelProfile aimodel.Profile) (string, error) {
+	input, err := repository.controlledAIConfigurationInputForProfile(ctx, workspaceID, modelProfile, controlledAIInputContractSHA256(), AIControlledConfigurationCreator)
 	if err != nil {
 		return "", err
 	}
-	return repository.controlledAIConfigurationID(ctx,
-		controlledAITrialConfigurationInput(technologyConfigurationID, profile, QwenPlusTrialPricingProfile()), "qwen-plus")
+	return repository.controlledAIConfigurationIDForProfile(ctx, input, modelProfile)
 }
 
-// ControlledAIOutputAuditDiagnosticConfigurationID resolves only the fixed
-// Plus diagnostic identity. It cannot resolve an arbitrary candidate or the
-// formal baseline trial.
-func (repository *Repository) ControlledAIOutputAuditDiagnosticConfigurationID(ctx context.Context, workspaceID string) (string, error) {
-	technologyConfigurationID, err := repository.PublishedConfigurationID(ctx)
-	if err != nil {
-		return "", NewSafeAIError(AISafeErrorConfigurationInvalid, err)
-	}
-	profile, err := QwenPlusTrialProfileForBeijingWorkspace(workspaceID)
+// ControlledAIOutputAuditDiagnosticConfigurationIDForProfile resolves only
+// the diagnostic candidate for one profile. It never falls through to the
+// ordinary trial candidate when the diagnostic was not prepared.
+func (repository *Repository) ControlledAIOutputAuditDiagnosticConfigurationIDForProfile(ctx context.Context, workspaceID string, modelProfile aimodel.Profile) (string, error) {
+	input, err := repository.controlledAIConfigurationInputForProfile(ctx, workspaceID, modelProfile, controlledAIOutputAuditDiagnosticInputContractSHA256(), AIControlledOutputAuditDiagnosticCreator)
 	if err != nil {
 		return "", err
 	}
-	return repository.controlledAIConfigurationID(ctx,
-		controlledAIOutputAuditDiagnosticConfigurationInput(technologyConfigurationID, profile, QwenPlusTrialPricingProfile()), "qwen-plus")
+	return repository.controlledAIConfigurationIDForProfile(ctx, input, modelProfile)
 }
 
-// ControlledAIOutputAuditConfigurationIDs resolves the closed set of current
-// Plus-only audit-capable configurations. It prefers the five-body diagnostic,
-// then includes the ordinary controlled candidate if it exists. No caller can
-// select a configuration, and a missing candidate is simply absent.
-func (repository *Repository) ControlledAIOutputAuditConfigurationIDs(ctx context.Context, workspaceID string) ([]string, error) {
-	technologyConfigurationID, err := repository.PublishedConfigurationID(ctx)
-	if err != nil {
-		return nil, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
-	}
-	profile, err := QwenPlusTrialProfileForBeijingWorkspace(workspaceID)
+// ControlledAIOutputAuditConfigurationIDsForProfile resolves the closed
+// diagnostic and trial set associated with one frozen profile.
+func (repository *Repository) ControlledAIOutputAuditConfigurationIDsForProfile(ctx context.Context, workspaceID string, modelProfile aimodel.Profile) ([]string, error) {
+	trial, err := repository.controlledAIConfigurationInputForProfile(ctx, workspaceID, modelProfile, controlledAIInputContractSHA256(), AIControlledConfigurationCreator)
 	if err != nil {
 		return nil, err
 	}
-	inputs := []CandidateAIConfigurationInput{
-		controlledAIOutputAuditDiagnosticConfigurationInput(technologyConfigurationID, profile, QwenPlusTrialPricingProfile()),
-		controlledAITrialConfigurationInput(technologyConfigurationID, profile, QwenPlusTrialPricingProfile()),
+	diagnostic, err := repository.controlledAIConfigurationInputForProfile(ctx, workspaceID, modelProfile, controlledAIOutputAuditDiagnosticInputContractSHA256(), AIControlledOutputAuditDiagnosticCreator)
+	if err != nil {
+		return nil, err
 	}
-	configurationIDs := make([]string, 0, len(inputs))
-	for _, input := range inputs {
-		configurationID, found, err := repository.findControlledAIConfigurationID(ctx, input, "qwen-plus")
+	configurationIDs := make([]string, 0, 2)
+	for _, input := range []CandidateAIConfigurationInput{diagnostic, trial} {
+		configurationID, found, err := repository.findControlledAIConfigurationIDForProfile(ctx, input, modelProfile)
 		if err != nil {
 			return nil, err
 		}
@@ -136,15 +150,34 @@ func (repository *Repository) ControlledAIOutputAuditConfigurationIDs(ctx contex
 	return configurationIDs, nil
 }
 
-func (repository *Repository) controlledAIConfigurationID(ctx context.Context, input CandidateAIConfigurationInput, model string) (string, error) {
-	configurationID, found, err := repository.findControlledAIConfigurationID(ctx, input, model)
+func (repository *Repository) controlledAIConfigurationInputForProfile(ctx context.Context, workspaceID string, modelProfile aimodel.Profile, inputContractSHA256, createdBy string) (CandidateAIConfigurationInput, error) {
+	technologyConfigurationID, err := repository.PublishedConfigurationID(ctx)
+	if err != nil {
+		return CandidateAIConfigurationInput{}, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
+	}
+	requestProfile, err := QwenRequestProfileForModelProfile(workspaceID, modelProfile)
+	if err != nil {
+		return CandidateAIConfigurationInput{}, err
+	}
+	pricingProfile, err := AITrialPricingProfileForModelProfile(modelProfile)
+	if err != nil {
+		return CandidateAIConfigurationInput{}, err
+	}
+	return controlledAIConfigurationInputForModelProfile(technologyConfigurationID, requestProfile, pricingProfile, modelProfile, inputContractSHA256, createdBy), nil
+}
+
+func (repository *Repository) controlledAIConfigurationIDForProfile(ctx context.Context, input CandidateAIConfigurationInput, modelProfile aimodel.Profile) (string, error) {
+	configurationID, found, err := repository.findControlledAIConfigurationIDForProfile(ctx, input, modelProfile)
 	if err != nil || !found {
 		return "", NewSafeAIError(AISafeErrorConfigurationInvalid, err)
 	}
 	return configurationID, nil
 }
 
-func (repository *Repository) findControlledAIConfigurationID(ctx context.Context, input CandidateAIConfigurationInput, model string) (string, bool, error) {
+func (repository *Repository) findControlledAIConfigurationIDForProfile(ctx context.Context, input CandidateAIConfigurationInput, modelProfile aimodel.Profile) (string, bool, error) {
+	if input.ModelProfileID != modelProfile.ID || input.ModelProfileVersion != modelProfile.Version || input.ModelProfileSHA256 != modelProfile.SHA256 {
+		return "", false, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+	}
 	var configurationID string
 	err := repository.pool.QueryRow(ctx, `
 SELECT configuration.id::text
@@ -153,7 +186,9 @@ JOIN ai_analysis_trial_budget_group_members AS membership
   ON membership.ai_analysis_configuration_id = configuration.id
 WHERE configuration.configuration_sha256 = $1
   AND configuration.technology_analysis_configuration_id = $2
-  AND configuration.model = $3`, input.ConfigurationSHA256, input.TechnologyConfigurationID, model).Scan(&configurationID)
+  AND configuration.model_profile_id = $3
+  AND configuration.model_profile_version = $4
+  AND configuration.model_profile_sha256 = $5`, input.ConfigurationSHA256, input.TechnologyConfigurationID, modelProfile.ID, modelProfile.Version, modelProfile.SHA256).Scan(&configurationID)
 	if err == pgx.ErrNoRows {
 		return "", false, nil
 	}
@@ -161,14 +196,6 @@ WHERE configuration.configuration_sha256 = $1
 		return "", false, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
 	}
 	return configurationID, true, nil
-}
-
-func controlledAITrialConfigurationInput(technologyConfigurationID string, requestProfile QwenRequestProfile, pricingProfile AITrialPricingProfile) CandidateAIConfigurationInput {
-	return controlledAIConfigurationInput(technologyConfigurationID, requestProfile, pricingProfile, controlledAIInputContractSHA256(), AIControlledConfigurationCreator)
-}
-
-func controlledAIOutputAuditDiagnosticConfigurationInput(technologyConfigurationID string, requestProfile QwenRequestProfile, pricingProfile AITrialPricingProfile) CandidateAIConfigurationInput {
-	return controlledAIConfigurationInput(technologyConfigurationID, requestProfile, pricingProfile, controlledAIOutputAuditDiagnosticInputContractSHA256(), AIControlledOutputAuditDiagnosticCreator)
 }
 
 func controlledAIConfigurationInput(technologyConfigurationID string, requestProfile QwenRequestProfile, pricingProfile AITrialPricingProfile, inputContractSHA256, createdBy string) CandidateAIConfigurationInput {
@@ -192,60 +219,69 @@ func controlledAIConfigurationInput(technologyConfigurationID string, requestPro
 	return input
 }
 
-func (repository *Repository) prepareControlledAIOutputAuditDiagnostic(ctx context.Context, plusInput CandidateAIConfigurationInput) (AIOutputAuditDiagnosticPreparation, error) {
-	if !validAIConfigurationInput(plusInput, "qwen-plus") {
-		return AIOutputAuditDiagnosticPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+func controlledAIConfigurationInputForModelProfile(technologyConfigurationID string, requestProfile QwenRequestProfile, pricingProfile AITrialPricingProfile, modelProfile aimodel.Profile, inputContractSHA256, createdBy string) CandidateAIConfigurationInput {
+	input := controlledAIConfigurationInput(technologyConfigurationID, requestProfile, pricingProfile, inputContractSHA256, createdBy)
+	input.ModelProfileID = modelProfile.ID
+	input.ModelProfileVersion = modelProfile.Version
+	input.ModelProfileSHA256 = modelProfile.SHA256
+	input.ConfigurationSHA256 = candidateAIConfigurationSHA256(input)
+	return input
+}
+
+func (repository *Repository) prepareProfileBoundAIOutputAuditDiagnostic(ctx context.Context, input CandidateAIConfigurationInput) (AIControlledOutputAuditDiagnosticPreparation, error) {
+	if !validAIConfigurationInput(input, "") || input.ModelProfileID == "" {
+		return AIControlledOutputAuditDiagnosticPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
 	tx, err := repository.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return AIOutputAuditDiagnosticPreparation{}, fmt.Errorf("begin AI output audit diagnostic preparation: %w", err)
+		return AIControlledOutputAuditDiagnosticPreparation{}, fmt.Errorf("begin AI output audit diagnostic preparation: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
-	plus, plusReused, err := prepareAITrialConfigurationTx(ctx, tx, plusInput, "candidate")
+	configuration, reused, err := prepareAITrialConfigurationTx(ctx, tx, input, "candidate")
 	if err != nil {
-		return AIOutputAuditDiagnosticPreparation{}, err
+		return AIControlledOutputAuditDiagnosticPreparation{}, err
 	}
-	budgetGroupID, err := ensureAIPlusTrialBudgetGroupTx(ctx, tx, plus.ID)
+	budgetGroupID, err := ensureAITrialBudgetGroupTx(ctx, tx, configuration.ID)
 	if err != nil {
-		return AIOutputAuditDiagnosticPreparation{}, err
+		return AIControlledOutputAuditDiagnosticPreparation{}, err
 	}
 
-	plusSample, err := loadAITrialWorkSample(ctx, tx, plus.ID)
+	sample, err := loadAITrialWorkSample(ctx, tx, configuration.ID)
 	if err != nil {
-		return AIOutputAuditDiagnosticPreparation{}, err
+		return AIControlledOutputAuditDiagnosticPreparation{}, err
 	}
-	preparation := AIOutputAuditDiagnosticPreparation{Plus: plus}
-	if len(plusSample) != 0 {
-		if len(plusSample) != aiOutputAuditDiagnosticSampleSize {
-			return AIOutputAuditDiagnosticPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
-		}
-		preparation.BodyContentVersionIDs = plusSample
-		preparation.Reused = plusReused
-	} else {
-		metrics, err := loadAITrialSamplingMetrics(ctx, tx, plusInput.TechnologyConfigurationID)
-		if err != nil {
-			return AIOutputAuditDiagnosticPreparation{}, err
-		}
-		sample, err := SelectAIOutputAuditDiagnosticSampleV1(metrics)
-		if err != nil {
-			return AIOutputAuditDiagnosticPreparation{}, err
-		}
-		sort.Strings(sample)
-		queued, err := enqueueAITrialWork(ctx, tx, plus.ID, sample)
-		if err != nil {
-			return AIOutputAuditDiagnosticPreparation{}, err
-		}
-		if queued != aiOutputAuditDiagnosticSampleSize {
-			return AIOutputAuditDiagnosticPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+	preparation := AIControlledOutputAuditDiagnosticPreparation{Configuration: configuration}
+	if len(sample) != 0 {
+		if len(sample) != aiOutputAuditDiagnosticSampleSize {
+			return AIControlledOutputAuditDiagnosticPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 		}
 		preparation.BodyContentVersionIDs = sample
-		preparation.PlusQueued = queued
-		preparation.Reused = plusReused
+		preparation.Reused = reused
+	} else {
+		metrics, err := loadAITrialSamplingMetrics(ctx, tx, input.TechnologyConfigurationID)
+		if err != nil {
+			return AIControlledOutputAuditDiagnosticPreparation{}, err
+		}
+		sample, err = SelectAIOutputAuditDiagnosticSampleV1(metrics)
+		if err != nil {
+			return AIControlledOutputAuditDiagnosticPreparation{}, err
+		}
+		sort.Strings(sample)
+		queued, err := enqueueAITrialWork(ctx, tx, configuration.ID, sample)
+		if err != nil {
+			return AIControlledOutputAuditDiagnosticPreparation{}, err
+		}
+		if queued != aiOutputAuditDiagnosticSampleSize {
+			return AIControlledOutputAuditDiagnosticPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+		}
+		preparation.BodyContentVersionIDs = sample
+		preparation.Queued = queued
+		preparation.Reused = reused
 	}
-	_ = budgetGroupID // The opaque group is bound before any diagnostic work is eligible.
+	_ = budgetGroupID // Bound before any diagnostic work is eligible.
 	if err := tx.Commit(ctx); err != nil {
-		return AIOutputAuditDiagnosticPreparation{}, fmt.Errorf("commit AI output audit diagnostic preparation: %w", err)
+		return AIControlledOutputAuditDiagnosticPreparation{}, fmt.Errorf("commit AI output audit diagnostic preparation: %w", err)
 	}
 	return preparation, nil
 }
@@ -255,6 +291,9 @@ func candidateAIConfigurationSHA256(input CandidateAIConfigurationInput) string 
 		input.TechnologyConfigurationID,
 		input.Provider,
 		input.Model,
+		input.ModelProfileID,
+		input.ModelProfileVersion,
+		input.ModelProfileSHA256,
 		input.RequestProfileSHA256,
 		input.PromptSHA256,
 		input.ResponseSchemaVersion,
@@ -308,7 +347,7 @@ func legacyThirtyBodyControlledAIInputContractSHA256() string {
 func controlledAIOutputAuditDiagnosticInputContractSHA256() string {
 	return sha256Hex(strings.Join([]string{
 		controlledAIInputContractSHA256(),
-		"diagnostic_execution=plus_only",
+		"diagnostic_execution=approved_profile",
 		"diagnostic_sample_size=5",
 		AIOutputAuditDiagnosticExecutionContractV1,
 	}, "|"))

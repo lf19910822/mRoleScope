@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mrolescope/internal/aimodel"
 )
 
 const (
@@ -111,8 +113,8 @@ type QwenClient struct {
 var _ ControlledAIModelClient = (*QwenClient)(nil)
 
 // QwenRequestProfile is a frozen model request profile. Its fields are private
-// so an operation cannot turn a fixed Plus/Flash profile into an arbitrary
-// model call.
+// so an operation cannot turn an approved profile into an arbitrary model
+// call.
 type QwenRequestProfile struct {
 	baseURL         string
 	enableThinking  bool
@@ -142,8 +144,8 @@ func (profile QwenRequestProfile) ThinkingEnabled() bool {
 }
 
 // SHA256 identifies every fixed, non-secret request setting. It is persisted
-// with a candidate configuration so a later worker cannot silently exchange a
-// reviewed Plus/Flash request profile for a different provider invocation.
+// with a candidate configuration so a later worker cannot silently exchange an
+// approved request profile for a different provider invocation.
 func (profile QwenRequestProfile) SHA256() string {
 	encoded, err := json.Marshal(struct {
 		BaseURL         string `json:"base_url"`
@@ -175,57 +177,28 @@ func QwenBeijingWorkspaceCompatibleBaseURL(workspaceID string) (string, error) {
 	return "https://" + workspaceID + qwenBeijingWorkspaceCompatibleSuffix + qwenBeijingWorkspaceCompatiblePath, nil
 }
 
-// NewQwenFlashComparisonClient constructs the fixed Flash comparison adapter
-// for one reviewed Beijing Workspace.
-func NewQwenFlashComparisonClient(apiKey string, httpClient *http.Client, workspaceID string) (*QwenClient, error) {
-	profile, err := QwenFlashComparisonProfileForBeijingWorkspace(workspaceID)
+// NewQwenClientForModelProfile builds the existing trusted Bailian transport
+// from an approved non-secret profile. Provider origin and credentials remain
+// outside the profile and cannot be selected by a caller.
+func NewQwenClientForModelProfile(apiKey string, httpClient *http.Client, workspaceID string, modelProfile aimodel.Profile) (*QwenClient, error) {
+	profile, err := QwenRequestProfileForModelProfile(workspaceID, modelProfile)
 	if err != nil {
 		return nil, err
 	}
 	return newQwenClientForEndpoint(apiKey, httpClient, profile, profile.baseURL)
 }
 
-// NewQwenPlusClient constructs the fixed non-thinking Plus baseline adapter
-// for one reviewed Beijing Workspace.
-func NewQwenPlusClient(apiKey string, httpClient *http.Client, workspaceID string) (*QwenClient, error) {
-	profile, err := QwenPlusTrialProfileForBeijingWorkspace(workspaceID)
-	if err != nil {
-		return nil, err
+// QwenRequestProfileForModelProfile converts only a validated profile
+// snapshot into the private request representation used by this adapter.
+func QwenRequestProfileForModelProfile(workspaceID string, modelProfile aimodel.Profile) (QwenRequestProfile, error) {
+	if modelProfile.Provider != aimodel.ProviderQwenCompatible || modelProfile.Model == "" || modelProfile.MaxInputTokens <= 0 || modelProfile.MaxOutputTokens <= 0 || !modelProfile.Capabilities.StrictSchema || !modelProfile.Capabilities.NonStreamingText {
+		return QwenRequestProfile{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
-	return newQwenClientForEndpoint(apiKey, httpClient, profile, profile.baseURL)
-}
-
-// QwenFlashComparisonProfileForBeijingWorkspace is the immutable low-cost
-// comparison profile; it is not a default production-routing choice.
-func QwenFlashComparisonProfileForBeijingWorkspace(workspaceID string) (QwenRequestProfile, error) {
 	baseURL, err := QwenBeijingWorkspaceCompatibleBaseURL(workspaceID)
 	if err != nil {
 		return QwenRequestProfile{}, err
 	}
-	return QwenRequestProfile{
-		baseURL:         baseURL,
-		enableThinking:  false,
-		maxInputTokens:  10000,
-		maxOutputTokens: 5000,
-		model:           "qwen-flash",
-	}, nil
-}
-
-// QwenPlusTrialProfileForBeijingWorkspace is the immutable v0.1 Plus baseline
-// profile. Any token, model, or provider Workspace change belongs to a new
-// immutable AI configuration.
-func QwenPlusTrialProfileForBeijingWorkspace(workspaceID string) (QwenRequestProfile, error) {
-	baseURL, err := QwenBeijingWorkspaceCompatibleBaseURL(workspaceID)
-	if err != nil {
-		return QwenRequestProfile{}, err
-	}
-	return QwenRequestProfile{
-		baseURL:         baseURL,
-		enableThinking:  false,
-		maxInputTokens:  10000,
-		maxOutputTokens: 5000,
-		model:           "qwen-plus",
-	}, nil
+	return QwenRequestProfile{baseURL: baseURL, enableThinking: false, maxInputTokens: modelProfile.MaxInputTokens, maxOutputTokens: modelProfile.MaxOutputTokens, model: modelProfile.Model}, nil
 }
 
 // Analyze sends one prebuilt, controlled input and returns transient structured
@@ -346,7 +319,7 @@ func parseRetryAfter(value string, now time.Time) time.Duration {
 
 func validQwenProfile(profile QwenRequestProfile) bool {
 	baseURL, err := QwenBeijingWorkspaceCompatibleBaseURL(strings.TrimSuffix(strings.TrimPrefix(profile.baseURL, "https://"), qwenBeijingWorkspaceCompatibleSuffix+qwenBeijingWorkspaceCompatiblePath))
-	return err == nil && profile.baseURL == baseURL && !profile.enableThinking && profile.maxInputTokens == 10000 && profile.maxOutputTokens == 5000 && (profile.model == "qwen-plus" || profile.model == "qwen-flash")
+	return err == nil && profile.baseURL == baseURL && !profile.enableThinking && profile.maxInputTokens > 0 && profile.maxOutputTokens > 0 && validBoundedLabel(profile.model, 256)
 }
 
 type qwenChatMessage struct {

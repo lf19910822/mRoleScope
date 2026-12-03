@@ -21,9 +21,9 @@ readonly CANDIDATE_V03_ANALYSIS_SERVICE='mrolescope-candidate-analysis-v0.3.serv
 readonly CANDIDATE_V04_ANALYSIS_SERVICE='mrolescope-candidate-analysis-v0.4.service'
 readonly BACKFILL_SERVICE='mrolescope-backfill-versioned-content.service'
 readonly AI_TRIAL_PREPARE_SERVICE='mrolescope-ai-trial-prepare.service'
-readonly AI_PLUS_TRIAL_SERVICE='mrolescope-ai-plus-trial.service'
-readonly AI_PLUS_EXPAND_SERVICE='mrolescope-ai-plus-expand.service'
-readonly AI_PLUS_PUBLISH_SERVICE='mrolescope-ai-plus-publish.service'
+readonly AI_TRIAL_SERVICE='mrolescope-ai-trial.service'
+readonly AI_EXPAND_SERVICE='mrolescope-ai-expand.service'
+readonly AI_PUBLISH_SERVICE='mrolescope-ai-publish.service'
 readonly RUNNER_SERVICE='actions.runner.lf19910822-mRoleScope.mrolescope-remote-development.service'
 readonly SECRETS_FILE='/etc/mrolescope/secrets/remote-development.env'
 
@@ -58,9 +58,9 @@ show_status() {
   print_unit_state "$CANDIDATE_V03_ANALYSIS_SERVICE"
   print_unit_state "$CANDIDATE_V04_ANALYSIS_SERVICE"
   print_unit_state "$AI_TRIAL_PREPARE_SERVICE"
-  print_unit_state "$AI_PLUS_TRIAL_SERVICE"
-  print_unit_state "$AI_PLUS_EXPAND_SERVICE"
-  print_unit_state "$AI_PLUS_PUBLISH_SERVICE"
+  print_unit_state "$AI_TRIAL_SERVICE"
+  print_unit_state "$AI_EXPAND_SERVICE"
+  print_unit_state "$AI_PUBLISH_SERVICE"
 
   printf '%s\n' '--- API health ---'
   local api_container api_health
@@ -258,23 +258,23 @@ case "$1" in
     [[ -f "$SECRETS_FILE" ]] || die 'runtime secret file is not installed'
     systemctl start --wait "$AI_TRIAL_PREPARE_SERVICE"
     ;;
-  run-ai-plus-trial)
-    [[ "$#" -eq 1 ]] || die 'run-ai-plus-trial accepts no arguments'
+  run-ai-trial)
+    [[ "$#" -eq 1 ]] || die 'run-ai-trial accepts no arguments'
     [[ -x "$AI_ANALYSIS_HELPER" ]] || die 'AI analysis helper is not installed'
     [[ -f "$SECRETS_FILE" ]] || die 'runtime secret file is not installed'
-    systemctl start --wait "$AI_PLUS_TRIAL_SERVICE"
+    systemctl start --wait "$AI_TRIAL_SERVICE"
     ;;
-  expand-ai-plus)
-    [[ "$#" -eq 1 ]] || die 'expand-ai-plus accepts no arguments'
+  expand-ai)
+    [[ "$#" -eq 1 ]] || die 'expand-ai accepts no arguments'
     [[ -x "$AI_ANALYSIS_HELPER" ]] || die 'AI analysis helper is not installed'
     [[ -f "$SECRETS_FILE" ]] || die 'runtime secret file is not installed'
-    systemctl start --wait "$AI_PLUS_EXPAND_SERVICE"
+    systemctl start --wait "$AI_EXPAND_SERVICE"
     ;;
-  publish-ai-plus)
-    [[ "$#" -eq 1 ]] || die 'publish-ai-plus accepts no arguments'
+  publish-ai)
+    [[ "$#" -eq 1 ]] || die 'publish-ai accepts no arguments'
     [[ -x "$AI_ANALYSIS_HELPER" ]] || die 'AI analysis helper is not installed'
     [[ -f "$SECRETS_FILE" ]] || die 'runtime secret file is not installed'
-    systemctl start --wait "$AI_PLUS_PUBLISH_SERVICE"
+    systemctl start --wait "$AI_PUBLISH_SERVICE"
     ;;
   ai-status)
     [[ "$#" -eq 1 ]] || die 'ai-status accepts no arguments'

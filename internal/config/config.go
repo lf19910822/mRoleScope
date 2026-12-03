@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mrolescope/internal/aimodel"
 )
 
 // Config holds settings supplied by the process environment. Secrets are never
@@ -21,6 +23,7 @@ type Config struct {
 	DatabaseURL           string
 	TrendAIAPIKey         string
 	TrendAIWorkspaceID    string
+	AIModelRegistryJSON   string
 	AIDebugEnabled        bool
 	AIDebugMaxEvents      int
 	AIDebugMaxBytes       int
@@ -80,6 +83,7 @@ func Load() (Config, error) {
 		DatabaseURL:          os.Getenv("DATABASE_URL"),
 		TrendAIAPIKey:        os.Getenv("MROLESCOPE_QWEN_API_KEY"),
 		TrendAIWorkspaceID:   os.Getenv("MROLESCOPE_QWEN_WORKSPACE_ID"),
+		AIModelRegistryJSON:  os.Getenv("MROLESCOPE_AI_MODEL_REGISTRY_JSON"),
 		AIDebugEnabled:       false,
 		AIDebugMaxEvents:     256,
 		AIDebugMaxBytes:      8 << 20,
@@ -142,6 +146,20 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
 	}
 	return cfg, nil
+}
+
+// AIModelRegistry parses only the explicit root-owned runtime document. It is
+// intentionally invoked by AI consumers rather than generic process startup,
+// so non-AI worker/API modes do not require model configuration.
+func (cfg Config) AIModelRegistry() (*aimodel.Registry, error) {
+	if strings.TrimSpace(cfg.AIModelRegistryJSON) == "" {
+		return nil, fmt.Errorf("MROLESCOPE_AI_MODEL_REGISTRY_JSON is required for AI operations")
+	}
+	registry, err := aimodel.ParseRegistry(cfg.AIModelRegistryJSON)
+	if err != nil {
+		return nil, fmt.Errorf("invalid MROLESCOPE_AI_MODEL_REGISTRY_JSON: %w", err)
+	}
+	return registry, nil
 }
 
 // aiDebugTrustedSourcesFromEnv parses a deliberately small exact-address

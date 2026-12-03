@@ -35,7 +35,7 @@ func TestQwenCrossInsightRequestContainsOnlySafeAggregates(t *testing.T) {
 		writeQwenResponse(writer, map[string]any{"content": `{"insights":[{"kind":"top_group","sub_query_id":"q"}]}`}, 5, 2)
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	facts := json.RawMessage(`{"results":[{"sub_query_id":"q","time":"current","total_jobs":12}]}`)
 	result, input, output, err := provider.SelectCrossInsights(context.Background(), facts)
 	if err != nil || !strings.Contains(string(result), "top_group") || input != 5 || output != 2 {

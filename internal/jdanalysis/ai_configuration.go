@@ -16,6 +16,9 @@ type CandidateAIConfigurationInput struct {
 	TechnologyConfigurationID string
 	Provider                  string
 	Model                     string
+	ModelProfileID            string
+	ModelProfileVersion       string
+	ModelProfileSHA256        string
 	ConfigurationSHA256       string
 	RequestProfileSHA256      string
 	PromptSHA256              string
@@ -40,20 +43,20 @@ type CandidateAIConfigurationPreparation struct {
 	Reused        bool
 }
 
-// AIPlusTrialPreparationInput freezes the only model that new trial work may
-// create. Historical Flash comparison configurations remain readable through
-// their existing identities, but are deliberately absent from this input.
-type AIPlusTrialPreparationInput struct {
-	Plus CandidateAIConfigurationInput
+// AITrialPreparationInput freezes one approved candidate configuration for
+// new trial work. Historical rows remain readable, but cannot be supplied to
+// this creation path because they lack a complete profile identity.
+type AITrialPreparationInput struct {
+	Configuration CandidateAIConfigurationInput
 }
 
-// AIPlusTrialPreparation exposes the frozen membership and single persistent
-// budget group for a new Plus-only trial. It contains no Flash identity.
-type AIPlusTrialPreparation struct {
+// AITrialPreparation exposes the frozen membership and persistent budget
+// group for one approved profile-bound trial.
+type AITrialPreparation struct {
 	BudgetGroupID         string
 	BodyContentVersionIDs []string
-	Plus                  AIConfiguration
-	PlusQueued            int
+	Configuration         AIConfiguration
+	Queued                int
 	Reused                bool
 }
 
@@ -66,6 +69,9 @@ type AIConfigurationSummary struct {
 	TechnologyConfigurationID string
 	Provider                  string
 	Model                     string
+	ModelProfileID            string
+	ModelProfileVersion       string
+	ModelProfileSHA256        string
 	ConfigurationSHA256       string
 	RequestProfileSHA256      string
 	PromptSHA256              string
@@ -112,14 +118,15 @@ func (repository *Repository) PrepareCandidateAIConfiguration(ctx context.Contex
 	err := repository.pool.QueryRow(ctx, `
 INSERT INTO ai_analysis_configurations (
     technology_analysis_configuration_id, provider, model,
+	model_profile_id, model_profile_version, model_profile_sha256,
     configuration_sha256, request_profile_sha256, prompt_sha256,
     response_schema_version, response_schema_sha256,
     input_contract_version, input_contract_sha256,
     validator_version, validator_sha256,
     pricing_profile_version, pricing_profile_sha256, created_by
 )
-SELECT $1, $2::ai_analysis_provider, $3,
-       $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+SELECT $1, $2::ai_analysis_provider, $3, $4, $5, $6,
+	       $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
 WHERE EXISTS (
     SELECT 1
     FROM technology_analysis_configurations
@@ -127,7 +134,7 @@ WHERE EXISTS (
 )
 ON CONFLICT (configuration_sha256) DO NOTHING
 RETURNING id::text, status::text`,
-		input.TechnologyConfigurationID, input.Provider, input.Model,
+		input.TechnologyConfigurationID, input.Provider, input.Model, nullableProfileField(input.ModelProfileID), nullableProfileField(input.ModelProfileVersion), nullableProfileField(input.ModelProfileSHA256),
 		input.ConfigurationSHA256, input.RequestProfileSHA256, input.PromptSHA256,
 		input.ResponseSchemaVersion, input.ResponseSchemaSHA256,
 		input.InputContractVersion, input.InputContractSHA256,
@@ -157,75 +164,75 @@ RETURNING id::text, status::text`,
 	}, nil
 }
 
-// PrepareAIPlusTrial creates or resumes a five-body Qwen Plus trial. It is
+// PrepareAITrial creates or resumes a five-body approved-profile trial. It is
 // the sole production creation path for current trial work. Historical
-// comparison records remain readable but no new comparison can be prepared.
-func (repository *Repository) PrepareAIPlusTrial(ctx context.Context, input AIPlusTrialPreparationInput) (AIPlusTrialPreparation, error) {
-	if !validAIConfigurationInput(input.Plus, "qwen-plus") {
-		return AIPlusTrialPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+// configurations remain readable but cannot be prepared again.
+func (repository *Repository) PrepareAITrial(ctx context.Context, input AITrialPreparationInput) (AITrialPreparation, error) {
+	if !validAIConfigurationInput(input.Configuration, "") || input.Configuration.ModelProfileID == "" {
+		return AITrialPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
 	tx, err := repository.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return AIPlusTrialPreparation{}, fmt.Errorf("begin AI Plus trial preparation: %w", err)
+		return AITrialPreparation{}, fmt.Errorf("begin AI trial preparation: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
-	plus, plusReused, err := prepareAITrialConfigurationTx(ctx, tx, input.Plus, "candidate")
+	configuration, reused, err := prepareAITrialConfigurationTx(ctx, tx, input.Configuration, "candidate")
 	if err != nil {
-		return AIPlusTrialPreparation{}, err
+		return AITrialPreparation{}, err
 	}
-	budgetGroupID, err := ensureAIPlusTrialBudgetGroupTx(ctx, tx, plus.ID)
+	budgetGroupID, err := ensureAITrialBudgetGroupTx(ctx, tx, configuration.ID)
 	if err != nil {
-		return AIPlusTrialPreparation{}, err
+		return AITrialPreparation{}, err
 	}
-	plusSample, err := loadAITrialWorkSample(ctx, tx, plus.ID)
+	sample, err := loadAITrialWorkSample(ctx, tx, configuration.ID)
 	if err != nil {
-		return AIPlusTrialPreparation{}, err
+		return AITrialPreparation{}, err
 	}
-	preparation := AIPlusTrialPreparation{BudgetGroupID: budgetGroupID, Plus: plus}
-	if len(plusSample) != 0 {
-		if len(plusSample) != aiTrialSampleSize {
-			return AIPlusTrialPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
-		}
-		preparation.BodyContentVersionIDs = plusSample
-		preparation.Reused = plusReused
-	} else {
-		metrics, err := loadAITrialSamplingMetrics(ctx, tx, input.Plus.TechnologyConfigurationID)
-		if err != nil {
-			return AIPlusTrialPreparation{}, err
-		}
-		sample, err := SelectAITrialSampleV2(metrics)
-		if err != nil {
-			return AIPlusTrialPreparation{}, err
-		}
-		sort.Strings(sample)
-		queued, err := enqueueAITrialWork(ctx, tx, plus.ID, sample)
-		if err != nil {
-			return AIPlusTrialPreparation{}, err
-		}
-		if queued != aiTrialSampleSize {
-			return AIPlusTrialPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+	preparation := AITrialPreparation{BudgetGroupID: budgetGroupID, Configuration: configuration}
+	if len(sample) != 0 {
+		if len(sample) != aiTrialSampleSize {
+			return AITrialPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 		}
 		preparation.BodyContentVersionIDs = sample
-		preparation.PlusQueued = queued
-		preparation.Reused = plusReused
+		preparation.Reused = reused
+	} else {
+		metrics, err := loadAITrialSamplingMetrics(ctx, tx, input.Configuration.TechnologyConfigurationID)
+		if err != nil {
+			return AITrialPreparation{}, err
+		}
+		sample, err = SelectAITrialSampleV2(metrics)
+		if err != nil {
+			return AITrialPreparation{}, err
+		}
+		sort.Strings(sample)
+		queued, err := enqueueAITrialWork(ctx, tx, configuration.ID, sample)
+		if err != nil {
+			return AITrialPreparation{}, err
+		}
+		if queued != aiTrialSampleSize {
+			return AITrialPreparation{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+		}
+		preparation.BodyContentVersionIDs = sample
+		preparation.Queued = queued
+		preparation.Reused = reused
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return AIPlusTrialPreparation{}, fmt.Errorf("commit AI Plus trial preparation: %w", err)
+		return AITrialPreparation{}, fmt.Errorf("commit AI trial preparation: %w", err)
 	}
 	return preparation, nil
 }
 
-func ensureAIPlusTrialBudgetGroupTx(ctx context.Context, tx pgx.Tx, plusConfigurationID string) (string, error) {
-	if plusConfigurationID == "" {
+func ensureAITrialBudgetGroupTx(ctx context.Context, tx pgx.Tx, configurationID string) (string, error) {
+	if configurationID == "" {
 		return "", NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
 	if _, err := tx.Exec(ctx, `
 SELECT id
 FROM ai_analysis_configurations
 WHERE id = $1
-FOR UPDATE`, plusConfigurationID); err != nil {
-		return "", fmt.Errorf("lock AI Plus trial configuration for budget group: %w", err)
+FOR UPDATE`, configurationID); err != nil {
+		return "", fmt.Errorf("lock AI trial configuration for budget group: %w", err)
 	}
 	var groupID string
 	err := tx.QueryRow(ctx, `
@@ -236,12 +243,12 @@ JOIN ai_analysis_trial_budget_group_members AS member
 WHERE member.ai_analysis_configuration_id = $1
   AND budget_group.maximum_logical_task_count = 5
   AND budget_group.maximum_physical_attempt_count = 15
-  AND budget_group.maximum_charge_nano_rmb = 2500000000`, plusConfigurationID).Scan(&groupID)
+  AND budget_group.maximum_charge_nano_rmb = 2500000000`, configurationID).Scan(&groupID)
 	if err == nil {
 		return groupID, nil
 	}
 	if err != pgx.ErrNoRows {
-		return "", fmt.Errorf("load AI Plus trial budget group: %w", err)
+		return "", fmt.Errorf("load AI trial budget group: %w", err)
 	}
 	var alreadyBound bool
 	if err := tx.QueryRow(ctx, `
@@ -249,8 +256,8 @@ SELECT EXISTS (
     SELECT 1
     FROM ai_analysis_trial_budget_group_members
     WHERE ai_analysis_configuration_id = $1
-)`, plusConfigurationID).Scan(&alreadyBound); err != nil {
-		return "", fmt.Errorf("inspect AI Plus trial budget membership: %w", err)
+)`, configurationID).Scan(&alreadyBound); err != nil {
+		return "", fmt.Errorf("inspect AI trial budget membership: %w", err)
 	}
 	if alreadyBound {
 		return "", NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
@@ -265,8 +272,8 @@ RETURNING id::text`).Scan(&groupID); err != nil {
 	if _, err := tx.Exec(ctx, `
 INSERT INTO ai_analysis_trial_budget_group_members (
     ai_analysis_trial_budget_group_id, ai_analysis_configuration_id
-) VALUES ($1, $2)`, groupID, plusConfigurationID); err != nil {
-		return "", fmt.Errorf("bind AI Plus trial budget member: %w", err)
+) VALUES ($1, $2)`, groupID, configurationID); err != nil {
+		return "", fmt.Errorf("bind AI trial budget member: %w", err)
 	}
 	return groupID, nil
 }
@@ -276,15 +283,16 @@ func prepareAITrialConfigurationTx(ctx context.Context, tx pgx.Tx, input Candida
 	err := tx.QueryRow(ctx, `
 INSERT INTO ai_analysis_configurations (
     technology_analysis_configuration_id, provider, model,
+	model_profile_id, model_profile_version, model_profile_sha256,
     configuration_sha256, request_profile_sha256, prompt_sha256,
     response_schema_version, response_schema_sha256,
     input_contract_version, input_contract_sha256,
     validator_version, validator_sha256,
     pricing_profile_version, pricing_profile_sha256, status, created_by
 )
-SELECT $1, $2::ai_analysis_provider, $3,
-       $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-       $15::ai_analysis_configuration_status, $16
+SELECT $1, $2::ai_analysis_provider, $3, $4, $5, $6,
+	       $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+	       $18::ai_analysis_configuration_status, $19
 WHERE EXISTS (
     SELECT 1
     FROM technology_analysis_configurations
@@ -292,7 +300,7 @@ WHERE EXISTS (
 )
 ON CONFLICT (configuration_sha256) DO NOTHING
 RETURNING id::text, status::text`,
-		input.TechnologyConfigurationID, input.Provider, input.Model,
+		input.TechnologyConfigurationID, input.Provider, input.Model, nullableProfileField(input.ModelProfileID), nullableProfileField(input.ModelProfileVersion), nullableProfileField(input.ModelProfileSHA256),
 		input.ConfigurationSHA256, input.RequestProfileSHA256, input.PromptSHA256,
 		input.ResponseSchemaVersion, input.ResponseSchemaSHA256,
 		input.InputContractVersion, input.InputContractSHA256,
@@ -380,8 +388,9 @@ ORDER BY body_content_version_id`, configurationID)
 	return sample, nil
 }
 
-// enqueueAITrialWork is deliberately limited to a current Plus candidate.
-// Historical comparison rows remain immutable and cannot obtain new work.
+// enqueueAITrialWork is deliberately limited to a current profile-bound
+// candidate. Historical rows without a frozen profile remain readable but
+// cannot obtain new work.
 func enqueueAITrialWork(ctx context.Context, tx pgx.Tx, configurationID string, bodyContentVersionIDs []string) (int, error) {
 	queued := 0
 	for _, bodyContentVersionID := range bodyContentVersionIDs {
@@ -390,7 +399,9 @@ INSERT INTO ai_semantic_results (body_content_version_id, ai_analysis_configurat
 SELECT $1, configuration.id
 FROM ai_analysis_configurations AS configuration
 WHERE configuration.id = $2
-  AND configuration.model = 'qwen-plus'
+  AND configuration.model_profile_id IS NOT NULL
+  AND configuration.model_profile_version IS NOT NULL
+  AND configuration.model_profile_sha256 IS NOT NULL
   AND configuration.status = 'candidate'
 ON CONFLICT (body_content_version_id, ai_analysis_configuration_id) DO NOTHING`,
 			bodyContentVersionID, configurationID); err != nil {
@@ -403,7 +414,9 @@ INSERT INTO ai_analysis_work_items (
 SELECT configuration.id, $1, 'trial'::ai_analysis_trigger
 FROM ai_analysis_configurations AS configuration
 WHERE configuration.id = $2
-  AND configuration.model = 'qwen-plus'
+  AND configuration.model_profile_id IS NOT NULL
+  AND configuration.model_profile_version IS NOT NULL
+  AND configuration.model_profile_sha256 IS NOT NULL
   AND configuration.status = 'candidate'
 ON CONFLICT (body_content_version_id, ai_analysis_configuration_id) DO NOTHING`,
 			bodyContentVersionID, configurationID)
@@ -444,6 +457,9 @@ type storedAIConfigurationIdentity struct {
 	TechnologyConfigurationID string
 	Provider                  string
 	Model                     string
+	ModelProfileID            string
+	ModelProfileVersion       string
+	ModelProfileSHA256        string
 	ConfigurationSHA256       string
 	RequestProfileSHA256      string
 	PromptSHA256              string
@@ -460,6 +476,7 @@ type storedAIConfigurationIdentity struct {
 const aiConfigurationIdentityColumns = `
 id::text, status::text, technology_analysis_configuration_id::text,
 provider::text, model, configuration_sha256, request_profile_sha256, prompt_sha256,
+COALESCE(model_profile_id, ''), COALESCE(model_profile_version, ''), COALESCE(model_profile_sha256, ''),
 response_schema_version, response_schema_sha256,
 input_contract_version, input_contract_sha256,
 validator_version, validator_sha256,
@@ -470,6 +487,7 @@ func scanStoredAIConfigurationIdentity(row pgx.Row) (storedAIConfigurationIdenti
 	err := row.Scan(
 		&stored.ID, &stored.Status, &stored.TechnologyConfigurationID,
 		&stored.Provider, &stored.Model, &stored.ConfigurationSHA256, &stored.RequestProfileSHA256, &stored.PromptSHA256,
+		&stored.ModelProfileID, &stored.ModelProfileVersion, &stored.ModelProfileSHA256,
 		&stored.ResponseSchemaVersion, &stored.ResponseSchemaSHA256,
 		&stored.InputContractVersion, &stored.InputContractSHA256,
 		&stored.ValidatorVersion, &stored.ValidatorSHA256,
@@ -491,6 +509,9 @@ func (stored storedAIConfigurationIdentity) summary() AIConfigurationSummary {
 		TechnologyConfigurationID: stored.TechnologyConfigurationID,
 		Provider:                  stored.Provider,
 		Model:                     stored.Model,
+		ModelProfileID:            stored.ModelProfileID,
+		ModelProfileVersion:       stored.ModelProfileVersion,
+		ModelProfileSHA256:        stored.ModelProfileSHA256,
 		ConfigurationSHA256:       stored.ConfigurationSHA256,
 		RequestProfileSHA256:      stored.RequestProfileSHA256,
 		PromptSHA256:              stored.PromptSHA256,
@@ -509,6 +530,9 @@ func (stored storedAIConfigurationIdentity) matches(input CandidateAIConfigurati
 	return stored.TechnologyConfigurationID == input.TechnologyConfigurationID &&
 		stored.Provider == input.Provider &&
 		stored.Model == input.Model &&
+		stored.ModelProfileID == input.ModelProfileID &&
+		stored.ModelProfileVersion == input.ModelProfileVersion &&
+		stored.ModelProfileSHA256 == input.ModelProfileSHA256 &&
 		stored.RequestProfileSHA256 == input.RequestProfileSHA256 &&
 		stored.PromptSHA256 == input.PromptSHA256 &&
 		stored.ResponseSchemaVersion == input.ResponseSchemaVersion &&
@@ -535,7 +559,9 @@ INSERT INTO ai_semantic_results (body_content_version_id, ai_analysis_configurat
 SELECT $1, configuration.id
 FROM ai_analysis_configurations AS configuration
 WHERE configuration.id = $2
-  AND configuration.model = 'qwen-plus'
+  AND configuration.model_profile_id IS NOT NULL
+  AND configuration.model_profile_version IS NOT NULL
+  AND configuration.model_profile_sha256 IS NOT NULL
   AND configuration.status IN ('candidate', 'published')
 ON CONFLICT (body_content_version_id, ai_analysis_configuration_id) DO NOTHING
 RETURNING id::text, execution_status::text, semantic_status::text`,
@@ -565,22 +591,31 @@ WHERE body_content_version_id = $1 AND ai_analysis_configuration_id = $2`,
 }
 
 func validCandidateAIConfigurationInput(input CandidateAIConfigurationInput) bool {
-	return validAIConfigurationInput(input, "qwen-plus")
+	return validAIConfigurationInput(input, "")
 }
 
 func validAIConfigurationInput(input CandidateAIConfigurationInput, expectedModel string) bool {
-	if input.TechnologyConfigurationID == "" || input.Provider != "bailian" || input.Model != expectedModel ||
+	if input.TechnologyConfigurationID == "" || input.Provider != "bailian" || input.Model == "" || (expectedModel != "" && input.Model != expectedModel) ||
 		!validSHA256(input.ConfigurationSHA256) || !validSHA256(input.RequestProfileSHA256) ||
 		!validSHA256(input.PromptSHA256) || !validSHA256(input.ResponseSchemaSHA256) ||
 		!validSHA256(input.InputContractSHA256) || !validSHA256(input.ValidatorSHA256) ||
 		!validSHA256(input.PricingProfileSHA256) {
 		return false
 	}
-	return validBoundedLabel(input.ResponseSchemaVersion, 128) &&
+	profileFieldsComplete := validBoundedLabel(input.ModelProfileID, 64) && validBoundedLabel(input.ModelProfileVersion, 128) && validSHA256(input.ModelProfileSHA256)
+	return profileFieldsComplete &&
+		validBoundedLabel(input.ResponseSchemaVersion, 128) &&
 		validBoundedLabel(input.InputContractVersion, 128) &&
 		validBoundedLabel(input.ValidatorVersion, 128) &&
 		validBoundedLabel(input.PricingProfileVersion, 128) &&
 		validBoundedLabel(input.CreatedBy, 256)
+}
+
+func nullableProfileField(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func validSHA256(value string) bool {

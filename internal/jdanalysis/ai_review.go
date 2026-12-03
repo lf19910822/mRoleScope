@@ -3,6 +3,8 @@ package jdanalysis
 import (
 	"context"
 	"fmt"
+
+	"mrolescope/internal/aimodel"
 )
 
 // AISemanticReviewInput names one exact persisted conclusion. It has no body
@@ -222,6 +224,30 @@ func (repository *Repository) ReadAIPlusTrialReport(ctx context.Context, plusCon
 		return AITrialComparisonConfigurationSummary{}, err
 	}
 	return readAITrialComparisonConfigurationSummary(ctx, repository, plusConfigurationID)
+}
+
+// ReadAITrialReportForProfile reads aggregate trial progress only when the
+// candidate matches the Worker-resolved immutable profile identity.
+func (repository *Repository) ReadAITrialReportForProfile(ctx context.Context, configurationID string, profile aimodel.Profile) (AITrialComparisonConfigurationSummary, error) {
+	if configurationID == "" || profile.ID == "" || profile.Version == "" || !validSHA256(profile.SHA256) {
+		return AITrialComparisonConfigurationSummary{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+	}
+	var valid bool
+	err := repository.pool.QueryRow(ctx, `
+SELECT EXISTS (
+    SELECT 1
+    FROM ai_analysis_configurations
+    WHERE id = $1
+      AND model = $2
+      AND model_profile_id = $3
+      AND model_profile_version = $4
+      AND model_profile_sha256 = $5
+      AND status = 'candidate'::ai_analysis_configuration_status
+)`, configurationID, profile.Model, profile.ID, profile.Version, profile.SHA256).Scan(&valid)
+	if err != nil || !valid {
+		return AITrialComparisonConfigurationSummary{}, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
+	}
+	return readAITrialComparisonConfigurationSummary(ctx, repository, configurationID)
 }
 
 func validateAITrialComparisonConfiguration(ctx context.Context, repository *Repository, configurationID, model, status string) error {

@@ -85,6 +85,12 @@ type AITrendDebugRunner interface {
 	RunDebug(context.Context, string, func(aitrend.StreamEvent) error, aitrend.DebugTraceSink) error
 }
 
+// AITrendDebugProfileValidator is optional because non-provider test seams do
+// not need comparison support. A real DEBUG model comparison must implement it.
+type AITrendDebugProfileValidator interface {
+	ValidateDebugQueryShapeProfile(string) error
+}
+
 type AIDebugConfig struct {
 	Enabled        bool
 	MaxEvents      int

@@ -21,7 +21,7 @@ type historicalAIComparisonFixture struct {
 func insertHistoricalAIComparisonFixture(t *testing.T, repository *Repository, plusInput, flashInput CandidateAIConfigurationInput) historicalAIComparisonFixture {
 	t.Helper()
 	ctx := context.Background()
-	if !validAIConfigurationInput(plusInput, "qwen-plus") || !validAIConfigurationInput(flashInput, "qwen-flash") {
+	if !validLegacyAIConfigurationInput(plusInput, "qwen-plus") || !validLegacyAIConfigurationInput(flashInput, "qwen-flash") {
 		t.Fatal("historical comparison fixture requires valid fixed Plus and Flash identities")
 	}
 	tx, err := repository.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -84,6 +84,14 @@ INSERT INTO ai_analysis_trial_budget_group_members (
 		t.Fatal(err)
 	}
 	return historicalAIComparisonFixture{Plus: plus, Flash: flash, BodyContentVersionIDs: sample, UnqueuedBodyID: unqueuedBodyID}
+}
+
+func validLegacyAIConfigurationInput(input CandidateAIConfigurationInput, expectedModel string) bool {
+	return input.ModelProfileID == "" && input.ModelProfileVersion == "" && input.ModelProfileSHA256 == "" &&
+		input.TechnologyConfigurationID != "" && input.Provider == "bailian" && input.Model == expectedModel &&
+		validSHA256(input.ConfigurationSHA256) && validSHA256(input.RequestProfileSHA256) &&
+		validSHA256(input.PromptSHA256) && validSHA256(input.ResponseSchemaSHA256) &&
+		validSHA256(input.InputContractSHA256) && validSHA256(input.ValidatorSHA256) && validSHA256(input.PricingProfileSHA256)
 }
 
 func TestHistoricalFlashComparisonIsReadOnlyAndCannotRunNewWork(t *testing.T) {

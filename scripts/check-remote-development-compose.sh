@@ -17,7 +17,7 @@ die() {
 grep -Fqx '    networks: [backend, edge, ai-edge]' "$compose_file" \
   || die 'API must be attached to backend, edge, and the dedicated AI egress network'
 
-[[ "$(grep -Fxc '    networks: [backend]' "$compose_file")" -eq 36 ]] \
+[[ "$(grep -Fxc '    networks: [backend]' "$compose_file")" -eq 37 ]] \
   || die 'only PostgreSQL, internal one-shots, fixed lifecycle services, and terminal audits may use backend alone'
 
 grep -Fqx '    profiles: [sync]' "$compose_file" \
@@ -28,6 +28,9 @@ grep -Fqx '    profiles: [analysis]' "$compose_file" \
 
 grep -Fqx '    profiles: [ai-analysis]' "$compose_file" \
   || die 'AI analysis must remain an explicitly requested one-shot profile'
+
+grep -Fqx '    profiles: [ai-model-profile-preflight]' "$compose_file" \
+  || die 'AI model-profile preflight must remain an explicitly requested one-shot profile'
 
 [[ "$(grep -Fxc '    profiles: [ai-review]' "$compose_file")" -eq 1 ]] \
   || die 'the Plus terminal review service must remain explicitly requested'
@@ -190,14 +193,15 @@ check_private_one_shot dictionary-v0.3-approve dictionary '["dictionary-v0.3", "
 check_private_one_shot dictionary-v0.3-approve-reviewed dictionary '["dictionary-v0.3", "approve-reviewed", "${MROLESCOPE_DICTIONARY_OPERATOR:-}"]'
 check_private_one_shot dictionary-v0.3-prepare dictionary '["dictionary-v0.3", "prepare-analysis", "${MROLESCOPE_DICTIONARY_OPERATOR:-}"]'
 check_private_one_shot ai-output-audit-diagnostic-prepare ai-output-audit-diagnostic '["analyze-ai", "prepare-output-audit-diagnostic"]'
+check_private_one_shot ai-model-profile-preflight ai-model-profile-preflight '["validate-ai-model-profiles"]'
 
 check_terminal_review() {
-  local service="$1" model="$2" block
+  local service="$1" block
   block=$(service_block "$service")
   [[ -n "$block" ]] || die "${service} service was not found"
   grep -Fqx '    profiles: [ai-review]' <<<"$block" \
     || die "${service} must use only the ai-review profile"
-  grep -Fqx "    command: [\"review-ai\", \"${model}\"]" <<<"$block" \
+  grep -Fqx '    command: ["review-ai"]' <<<"$block" \
     || die "${service} must use its fixed terminal-review command"
   grep -Fqx '    networks: [backend]' <<<"$block" \
     || die "${service} must use only the internal backend network"
@@ -210,7 +214,7 @@ check_terminal_review() {
   fi
 }
 
-check_terminal_review ai-plus-review plus
+check_terminal_review ai-review
 
 check_output_audit_mount() {
   local service="$1" mode="$2" block volume_block
@@ -251,12 +255,12 @@ check_output_audit_root_identity() {
 }
 
 check_terminal_output_audit() {
-  local service="$1" model="$2" block
+  local service="$1" block
   block=$(service_block "$service")
   [[ -n "$block" ]] || die "${service} service was not found"
   grep -Fqx '    profiles: [ai-output-audit]' <<<"$block" \
     || die "${service} must use only the ai-output-audit profile"
-  grep -Fqx "    command: [\"audit-ai\", \"${model}\"]" <<<"$block" \
+  grep -Fqx '    command: ["audit-ai"]' <<<"$block" \
     || die "${service} must use its fixed output-audit command"
   grep -Fqx '    networks: [backend]' <<<"$block" \
     || die "${service} must use only the internal backend network"
@@ -270,7 +274,7 @@ check_terminal_output_audit() {
   fi
 }
 
-check_terminal_output_audit ai-plus-contract-audit plus
+check_terminal_output_audit ai-contract-audit
 
 check_output_audit_status_reader() {
   local service='ai-output-audit-status' block
@@ -291,13 +295,13 @@ check_output_audit_status_reader() {
 check_output_audit_status_reader
 
 check_output_audit_diagnostic_runner() {
-  local service='ai-plus-output-audit-diagnostic' block
+  local service='ai-output-audit-diagnostic' block
   block=$(service_block "$service")
   [[ -n "$block" ]] || die "${service} service was not found"
   grep -Fqx '    profiles: [ai-output-audit-diagnostic]' <<<"$block" \
     || die "${service} must use only the ai-output-audit-diagnostic profile"
-  grep -Fqx '    command: ["analyze-ai", "run-plus-output-audit-diagnostic"]' <<<"$block" \
-    || die "${service} must use its fixed five-body Plus command"
+  grep -Fqx '    command: ["analyze-ai", "run-output-audit-diagnostic"]' <<<"$block" \
+    || die "${service} must use its fixed five-body diagnostic command"
   grep -Fqx '    networks: [backend, ai-edge]' <<<"$block" \
     || die "${service} must use only backend and the dedicated provider egress network"
   grep -Fqx '      MROLESCOPE_QWEN_API_KEY: ${MROLESCOPE_QWEN_API_KEY:-}' <<<"$block" \
@@ -310,7 +314,7 @@ check_output_audit_diagnostic_runner() {
 
 check_output_audit_diagnostic_runner
 
-for service in ai-plus-trial; do
+for service in ai-trial; do
   ai_block=$(service_block "$service")
   [[ -n "$ai_block" ]] || die "${service} service was not found"
   grep -Fqx '    profiles: [ai-analysis]' <<<"$ai_block" \
@@ -325,12 +329,12 @@ for service in ai-plus-trial; do
   fi
 done
 [[ "$(grep -Fxc '      MROLESCOPE_QWEN_API_KEY: ${MROLESCOPE_QWEN_API_KEY:-}' "$compose_file")" -eq 5 ]] \
-  || die 'the Qwen key variable must appear only in the API, Plus trial, five-body diagnostic, and two fixed evaluation callers'
+  || die 'the Qwen key variable must appear only in the API, profile trial, five-body diagnostic, and two fixed evaluation callers'
 
 for service in \
-  ai-plus-output-audit-diagnostic \
-  ai-plus-trial \
-  ai-plus-contract-audit \
+  ai-output-audit-diagnostic \
+  ai-trial \
+  ai-contract-audit \
   ai-output-audit-status; do
   check_output_audit_root_identity "$service"
 done

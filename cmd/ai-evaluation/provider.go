@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"mrolescope/internal/aimodel"
 	"mrolescope/internal/aitrend"
 	"mrolescope/internal/aitrend/evaluation"
 )
@@ -17,12 +18,12 @@ const (
 
 type environmentLookup func(string) (string, bool)
 
-func validateEvaluationProviderConfiguration(mode string, httpClient *http.Client, lookup environmentLookup) error {
-	_, err := newEvaluationProvider(mode, evaluation.Case{}, httpClient, lookup)
+func validateEvaluationProviderConfiguration(mode, profileID string, httpClient *http.Client, lookup environmentLookup) error {
+	_, err := newEvaluationProvider(mode, profileID, evaluation.Case{}, httpClient, lookup)
 	return err
 }
 
-func newEvaluationProvider(mode string, item evaluation.Case, httpClient *http.Client, lookup environmentLookup) (aitrend.IntentProvider, error) {
+func newEvaluationProvider(mode, profileID string, item evaluation.Case, httpClient *http.Client, lookup environmentLookup) (aitrend.IntentProvider, error) {
 	mode = strings.TrimSpace(strings.ToLower(mode))
 	if mode == "" {
 		mode = evaluationProviderFixture
@@ -31,6 +32,14 @@ func newEvaluationProvider(mode string, item evaluation.Case, httpClient *http.C
 	case evaluationProviderFixture:
 		return &fixtureProvider{item: item}, nil
 	case evaluationProviderQwen:
+		profile, registry, err := resolveEvaluationProfile(profileID, lookup)
+		if err != nil {
+			return nil, err
+		}
+		evaluationRegistry, err := registry.WithProfileForRoles(profile.ID, aitrend.TrendModelRoles()...)
+		if err != nil || aitrend.ValidateTrendModelRegistry(evaluationRegistry) != nil {
+			return nil, &aitrend.ContractError{Code: aitrend.ErrorConfigurationFailure, Message: "真实评测模型档案不兼容"}
+		}
 		if lookup == nil {
 			lookup = os.LookupEnv
 		}
@@ -42,8 +51,31 @@ func newEvaluationProvider(mode string, item evaluation.Case, httpClient *http.C
 		if httpClient == nil {
 			httpClient = http.DefaultClient
 		}
-		return aitrend.NewQwenIntentProvider(apiKey, workspaceID, httpClient)
+		return aitrend.NewQwenIntentProvider(apiKey, workspaceID, httpClient, evaluationRegistry)
 	default:
 		return nil, fmt.Errorf("unknown evaluation provider %q", mode)
 	}
+}
+
+func resolveEvaluationProfile(profileID string, lookup environmentLookup) (aimodel.Profile, *aimodel.Registry, error) {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	profileID = strings.TrimSpace(profileID)
+	if profileID == "" {
+		return aimodel.Profile{}, nil, &aitrend.ContractError{Code: aitrend.ErrorConfigurationFailure, Message: "真实评测必须指定模型档案"}
+	}
+	raw, ok := lookup("MROLESCOPE_AI_MODEL_REGISTRY_JSON")
+	if !ok || strings.TrimSpace(raw) == "" {
+		return aimodel.Profile{}, nil, &aitrend.ContractError{Code: aitrend.ErrorConfigurationFailure, Message: "真实评测模型档案未配置"}
+	}
+	registry, err := aimodel.ParseRegistry(raw)
+	if err != nil {
+		return aimodel.Profile{}, nil, &aitrend.ContractError{Code: aitrend.ErrorConfigurationFailure, Message: "真实评测模型档案无效"}
+	}
+	profile, err := registry.Profile(profileID)
+	if err != nil {
+		return aimodel.Profile{}, nil, &aitrend.ContractError{Code: aitrend.ErrorConfigurationFailure, Message: "真实评测模型档案未获批准"}
+	}
+	return profile, registry, nil
 }

@@ -28,7 +28,7 @@ func TestRunnerUsesQwenProviderAgainstEvaluationSnapshot(t *testing.T) {
 		}
 		return jsonHTTPResponse(http.StatusOK, "application/json", `{"choices":[{"message":{"content":"{\"contract_version\":\"ai-trend-service-mode-v1\",\"service_tags\":[\"guidance\"]}"}}],"usage":{"prompt_tokens":11,"completion_tokens":5,"total_tokens":16}}`), nil
 	})}
-	provider, err := aitrend.NewQwenIntentProvider("synthetic-key", "llm-mrolescope", client)
+	provider, err := aitrend.NewQwenIntentProvider("synthetic-key", "llm-mrolescope", client, testEvaluationModelRegistry(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestRunnerUsesQwenProviderForTrendDraftAndReply(t *testing.T) {
 		}
 		return jsonHTTPResponse(http.StatusOK, "application/json", `{"choices":[{"message":{"content":"{\"contract_version\":\"ai-trend-agent-v1\",\"response_modes\":[\"trend\",\"guidance\"],\"trend_intent\":{\"contract_version\":\"ai-trend-draft-v1\",\"sub_queries\":[{\"id\":\"compare\",\"dimension\":\"technology\",\"expressions\":[\"go\",\"python\"],\"ranking\":{\"metric\":\"avg_daily_active_jobs\",\"order\":\"desc\",\"limit\":2}}],\"time_range\":{\"kind\":\"all\"},\"output\":{\"series_metric\":\"daily_active_jobs\",\"chart_type\":\"line\"}}}"}}],"usage":{"prompt_tokens":19,"completion_tokens":12,"total_tokens":31}}`), nil
 	})}
-	provider, err := aitrend.NewQwenIntentProvider("synthetic-key", "llm-mrolescope", client)
+	provider, err := aitrend.NewQwenIntentProvider("synthetic-key", "llm-mrolescope", client, testEvaluationModelRegistry(t))
 	if err != nil {
 		t.Fatal(err)
 	}

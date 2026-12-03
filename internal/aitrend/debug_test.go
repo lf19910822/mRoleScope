@@ -76,7 +76,7 @@ func TestDebugTraceEventDoesNotContainHTTPHeaders(t *testing.T) {
 	}
 }
 
-func TestDebugTraceRecorderAllowsOnlyApprovedQueryShapeModel(t *testing.T) {
+func TestDebugTraceRecorderBoundsQueryShapeProfileIdentity(t *testing.T) {
 	var events []DebugTraceEvent
 	recorder, err := NewDebugTraceRecorder(func(event DebugTraceEvent) error {
 		events = append(events, event)
@@ -85,18 +85,18 @@ func TestDebugTraceRecorderAllowsOnlyApprovedQueryShapeModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := recorder.Record(DebugTraceEvent{Type: DebugEventQueryShape, QueryShapeModel: "arbitrary-model"}); err != nil {
+	if err := recorder.Record(DebugTraceEvent{Type: DebugEventQueryShape, QueryShapeProfile: "plus-v1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recorder.Record(DebugTraceEvent{Type: DebugEventQueryShape, QueryShapeModel: qwenQueryShapeFlashModel}); err != nil {
+	if err := recorder.Record(DebugTraceEvent{Type: DebugEventQueryShape, QueryShapeProfile: strings.Repeat("x", 65)}); err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 2 || events[0].QueryShapeModel != "" || events[1].QueryShapeModel != qwenQueryShapeFlashModel {
-		t.Fatalf("query-shape debug models=%#v", events)
+	if len(events) != 2 || events[0].QueryShapeProfile != "plus-v1" || events[1].QueryShapeProfile != "" {
+		t.Fatalf("query-shape debug profiles=%#v", events)
 	}
 }
 
-func TestQwenProviderDebugCapturesBodiesWithoutAuthorization(t *testing.T) {
+func TestQwenProviderDebugRecordsSafeProfileSummaries(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Header.Get("Authorization") != "Bearer test-key" {
 			t.Fatalf("provider request authorization was not set")
@@ -105,7 +105,7 @@ func TestQwenProviderDebugCapturesBodiesWithoutAuthorization(t *testing.T) {
 		_, _ = writer.Write([]byte(`{"choices":[{"message":{"content":"{\"contract_version\":\"ai-trend-agent-v1\",\"response_modes\":[\"guidance\"]}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
 	}))
 	defer server.Close()
-	provider := &QwenIntentProvider{apiKey: "test-key", endpoint: server.URL, httpClient: server.Client()}
+	provider := testQwenIntentProvider(t, server)
 	collector := &debugEventCollector{}
 	content, _, _, err := provider.AnalyzeIntentUsage(withDebugTrace(context.Background(), collector), "你好", nil)
 	if err != nil || len(content) == 0 || len(collector.events) != 2 {
@@ -113,8 +113,11 @@ func TestQwenProviderDebugCapturesBodiesWithoutAuthorization(t *testing.T) {
 	}
 	for _, event := range collector.events {
 		data, _ := json.Marshal(event)
-		if strings.Contains(string(data), "Bearer test-key") || strings.Contains(string(data), "Authorization") {
-			t.Fatalf("debug event leaked authorization: %s", data)
+		if strings.Contains(string(data), "Bearer test-key") || strings.Contains(string(data), "Authorization") || strings.Contains(string(data), "你好") || strings.Contains(string(data), "response_modes") {
+			t.Fatalf("debug event leaked credential, prompt, or provider content: %s", data)
+		}
+		if event.ModelProfileID != "plus-v1" || event.ModelProfileVersion != "v1" || event.ModelProfileModel != "qwen-plus" || len(event.ModelProfileSHA256) != 64 {
+			t.Fatalf("debug event missing resolved profile identity: %#v", event)
 		}
 	}
 }

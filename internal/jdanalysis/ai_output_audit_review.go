@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
+
+	"mrolescope/internal/aimodel"
 )
 
 const AIControlledOutputAuditReviewer = "FAN"
@@ -54,7 +57,7 @@ func RunControlledAIOutputAuditSession(ctx context.Context, repository *Reposito
 	if repository == nil || store == nil || !validAIOutputAuditConfigurationIDs(configurationIDs) || !validControlledAIReviewModel(model) || !directTTY || input == nil || output == nil {
 		return false, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
-	target, found, err := repository.nextControlledAIOutputAuditTarget(ctx, store, configurationIDs, model)
+	target, found, err := repository.nextControlledAIOutputAuditTarget(ctx, store, configurationIDs, model, nil)
 	if err != nil {
 		return false, err
 	}
@@ -64,6 +67,29 @@ func RunControlledAIOutputAuditSession(ctx context.Context, repository *Reposito
 		}
 		return false, nil
 	}
+	return runControlledAIOutputAuditSession(ctx, repository, store, target, input, output)
+}
+
+// RunControlledAIOutputAuditSessionForProfile binds terminal auditing to an
+// exact Worker-resolved profile snapshot rather than a raw model selector.
+func RunControlledAIOutputAuditSessionForProfile(ctx context.Context, repository *Repository, store *aiOutputAuditStore, configurationIDs []string, profile aimodel.Profile, directTTY bool, input io.Reader, output io.Writer) (bool, error) {
+	if repository == nil || store == nil || !validAIOutputAuditConfigurationIDs(configurationIDs) || profile.ID == "" || profile.Version == "" || !validSHA256(profile.SHA256) || !directTTY || input == nil || output == nil {
+		return false, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+	}
+	target, found, err := repository.nextControlledAIOutputAuditTarget(ctx, store, configurationIDs, profile.Model, &profile)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		if _, err := fmt.Fprintln(output, "No captured contract-failure output is available."); err != nil {
+			return false, NewSafeAIError(AISafeErrorConfigurationInvalid, err)
+		}
+		return false, nil
+	}
+	return runControlledAIOutputAuditSession(ctx, repository, store, target, input, output)
+}
+
+func runControlledAIOutputAuditSession(ctx context.Context, repository *Repository, store *aiOutputAuditStore, target controlledAIOutputAuditTarget, input io.Reader, output io.Writer) (bool, error) {
 	if !validControlledAIOutputAuditContract(target) {
 		return false, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
@@ -107,14 +133,14 @@ func RunControlledAIOutputAuditSession(ctx context.Context, repository *Reposito
 	return true, nil
 }
 
-func (repository *Repository) nextControlledAIOutputAuditTarget(ctx context.Context, store *aiOutputAuditStore, configurationIDs []string, model string) (controlledAIOutputAuditTarget, bool, error) {
+func (repository *Repository) nextControlledAIOutputAuditTarget(ctx context.Context, store *aiOutputAuditStore, configurationIDs []string, model string, profile *aimodel.Profile) (controlledAIOutputAuditTarget, bool, error) {
 	if store == nil {
 		return controlledAIOutputAuditTarget{}, false, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
 	if len(configurationIDs) == 0 {
 		return controlledAIOutputAuditTarget{}, false, nil
 	}
-	rows, err := repository.pool.Query(ctx, `
+	query := `
 SELECT configuration.id::text,
        work.id::text,
        work.body_content_version_id::text,
@@ -133,7 +159,9 @@ JOIN ai_analysis_attempts AS attempt
  AND attempt.status = 'succeeded'
 WHERE configuration.id = ANY($1::uuid[])
   AND configuration.model = $2
-  AND configuration.model = 'qwen-plus'
+  AND configuration.model_profile_id IS NOT NULL
+  AND configuration.model_profile_version IS NOT NULL
+  AND configuration.model_profile_sha256 IS NOT NULL
   AND configuration.status = 'candidate'
   AND work.status = 'failed_safely'
   AND work.last_safe_error_code IN ('invalid_response_schema', 'invalid_evidence_reference', 'policy_rejected')
@@ -144,7 +172,17 @@ WHERE configuration.id = ANY($1::uuid[])
         AND review.attempt_number = attempt.attempt_number
         AND review.reviewer = $3
   )
-ORDER BY array_position($1::uuid[], configuration.id), work.completed_at, work.id, attempt.attempt_number`, configurationIDs, model, AIControlledOutputAuditReviewer)
+ORDER BY array_position($1::uuid[], configuration.id), work.completed_at, work.id, attempt.attempt_number`
+	arguments := []any{configurationIDs, model, AIControlledOutputAuditReviewer}
+	if profile != nil {
+		query = strings.Replace(query, "  AND configuration.status = 'candidate'", `  AND configuration.model_profile_id = $3
+  AND configuration.model_profile_version = $4
+  AND configuration.model_profile_sha256 = $5
+  AND configuration.status = 'candidate'`, 1)
+		query = strings.Replace(query, "reviewer = $3", "reviewer = $6", 1)
+		arguments = []any{configurationIDs, model, profile.ID, profile.Version, profile.SHA256, AIControlledOutputAuditReviewer}
+	}
+	rows, err := repository.pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return controlledAIOutputAuditTarget{}, false, fmt.Errorf("load controlled AI output audit target: %w", err)
 	}
@@ -241,7 +279,9 @@ JOIN ai_analysis_attempts AS attempt
   ON attempt.work_item_id = work.id
  AND attempt.status = 'succeeded'
 WHERE configuration.id = ANY($1::uuid[])
-  AND configuration.model = 'qwen-plus'
+  AND configuration.model_profile_id IS NOT NULL
+  AND configuration.model_profile_version IS NOT NULL
+  AND configuration.model_profile_sha256 IS NOT NULL
   AND configuration.status = 'candidate'
   AND work.status = 'failed_safely'
   AND work.last_safe_error_code IN ('invalid_response_schema', 'invalid_evidence_reference', 'policy_rejected')

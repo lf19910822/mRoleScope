@@ -16,35 +16,35 @@ type AIExpansionSummary struct {
 	Queued                     int
 }
 
-// ExpandAIPlusCandidate queues remaining eligible body versions only for the
-// same Plus candidate whose frozen trial is mechanically terminal. Semantic
+// ExpandAIConfiguration queues remaining eligible body versions only for the
+// same profile-bound candidate whose frozen trial is mechanically terminal. Semantic
 // review coverage and verdicts are deliberately not expansion gates. It has
 // no caller-supplied body list, model, contract, pricing, query, or execution
 // parameter.
-func (repository *Repository) ExpandAIPlusCandidate(ctx context.Context, configurationID string) (AIExpansionSummary, error) {
+func (repository *Repository) ExpandAIConfiguration(ctx context.Context, configurationID string) (AIExpansionSummary, error) {
 	if configurationID == "" {
 		return AIExpansionSummary{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
 	tx, err := repository.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return AIExpansionSummary{}, fmt.Errorf("begin AI Plus expansion: %w", err)
+		return AIExpansionSummary{}, fmt.Errorf("begin profile-bound AI expansion: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	summary := AIExpansionSummary{AIConfigurationID: configurationID}
-	var model, status, technologyConfigurationID string
+	var modelProfileID, status, technologyConfigurationID string
 	err = tx.QueryRow(ctx, `
-SELECT model, status::text, technology_analysis_configuration_id::text
+SELECT COALESCE(model_profile_id, ''), status::text, technology_analysis_configuration_id::text
 FROM ai_analysis_configurations
 WHERE id = $1
-FOR UPDATE`, configurationID).Scan(&model, &status, &technologyConfigurationID)
+FOR UPDATE`, configurationID).Scan(&modelProfileID, &status, &technologyConfigurationID)
 	if err == pgx.ErrNoRows {
 		return AIExpansionSummary{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
 	}
 	if err != nil {
 		return AIExpansionSummary{}, fmt.Errorf("lock AI candidate for expansion: %w", err)
 	}
-	if model != "qwen-plus" || status != "candidate" {
+	if modelProfileID == "" || status != "candidate" {
 		return AIExpansionSummary{}, ErrAIReleaseGateFailed
 	}
 	if err := tx.QueryRow(ctx, `
@@ -94,7 +94,7 @@ INSERT INTO ai_analysis_audit_events (
 		return AIExpansionSummary{}, fmt.Errorf("write AI expansion audit: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return AIExpansionSummary{}, fmt.Errorf("commit AI Plus expansion: %w", err)
+		return AIExpansionSummary{}, fmt.Errorf("commit profile-bound AI expansion: %w", err)
 	}
 	return summary, nil
 }

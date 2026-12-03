@@ -2,6 +2,8 @@ package jdanalysis
 
 import (
 	"encoding/json"
+
+	"mrolescope/internal/aimodel"
 )
 
 const (
@@ -142,32 +144,22 @@ func NewAITrialBudgetGate(profile AITrialPricingProfile) (*AITrialBudgetGate, er
 	}, nil
 }
 
-// QwenFlashComparisonPricingProfile is the frozen comparison pricing profile.
-func QwenFlashComparisonPricingProfile() AITrialPricingProfile {
+// AITrialPricingProfileForModelProfile freezes an approved profile's token
+// and price accounting for one candidate configuration.
+func AITrialPricingProfileForModelProfile(profile aimodel.Profile) (AITrialPricingProfile, error) {
+	if profile.Model == "" || profile.MaxInputTokens <= 0 || profile.MaxOutputTokens <= 0 || profile.InputNanoRMBPerToken <= 0 || profile.OutputNanoRMBPerToken <= 0 || !profile.Capabilities.UsageReporting {
+		return AITrialPricingProfile{}, NewSafeAIError(AISafeErrorConfigurationInvalid, nil)
+	}
 	return AITrialPricingProfile{
-		MaxInputTokens:        10000,
-		MaxOutputTokens:       5000,
-		Model:                 "qwen-flash",
-		Version:               "bailian-beijing-short-context-2026-10-23-v2",
-		inputNanoRMBPerToken:  150,
-		outputNanoRMBPerToken: 1500,
+		MaxInputTokens:        profile.MaxInputTokens,
+		MaxOutputTokens:       profile.MaxOutputTokens,
+		Model:                 profile.Model,
+		Version:               profile.PricingVersion,
+		inputNanoRMBPerToken:  profile.InputNanoRMBPerToken,
+		outputNanoRMBPerToken: profile.OutputNanoRMBPerToken,
 		usageSupported:        true,
 		verified:              true,
-	}
-}
-
-// QwenPlusTrialPricingProfile is the frozen v0.1 baseline pricing profile.
-func QwenPlusTrialPricingProfile() AITrialPricingProfile {
-	return AITrialPricingProfile{
-		MaxInputTokens:        10000,
-		MaxOutputTokens:       5000,
-		Model:                 "qwen-plus",
-		Version:               "bailian-beijing-short-context-2026-10-23-v2",
-		inputNanoRMBPerToken:  800,
-		outputNanoRMBPerToken: 2000,
-		usageSupported:        true,
-		verified:              true,
-	}
+	}, nil
 }
 
 // RecordUsage replaces one reservation's worst-case charge with returned
@@ -247,7 +239,6 @@ func (usage AIModelUsage) valid() bool {
 
 func validAITrialPricingProfile(profile AITrialPricingProfile) bool {
 	return profile.verified && profile.usageSupported && profile.Version != "" &&
-		(profile.Model == "qwen-plus" || profile.Model == "qwen-flash") &&
-		profile.MaxInputTokens == 10000 && profile.MaxOutputTokens == 5000 &&
+		profile.Model != "" && profile.MaxInputTokens > 0 && profile.MaxOutputTokens > 0 &&
 		profile.inputNanoRMBPerToken > 0 && profile.outputNanoRMBPerToken > 0
 }
