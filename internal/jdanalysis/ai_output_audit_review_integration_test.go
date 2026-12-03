@@ -26,6 +26,7 @@ func TestControlledAIOutputAuditRecordsOnlyImmutableNonTextVerdict(t *testing.T)
 	rawOutput := []byte(`{"response_schema_version":"wrong","synthetic_output":"only-on-cvm"}`)
 	processor := AISemanticProcessor{
 		Repository:                   repository,
+		ModelProfile:                 legacyFixtureModelProfile(),
 		RequirePersistentTrialBudget: true,
 		OutputAudit:                  NewAIOutputAuditStore(t.TempDir()),
 		RequireOutputAudit:           true,
@@ -133,6 +134,7 @@ func TestAIOutputAuditPendingStatusCountsOnlyCapturedContractFailures(t *testing
 	store := NewAIOutputAuditStore(t.TempDir())
 	processor := AISemanticProcessor{
 		Repository:                   repository,
+		ModelProfile:                 legacyFixtureModelProfile(),
 		RequirePersistentTrialBudget: true,
 		OutputAudit:                  store,
 		RequireOutputAudit:           true,
@@ -168,6 +170,7 @@ func TestControlledAIOutputAuditSkipsAnExpiredArtifactAndReviewsTheNextCapturedF
 	store := NewAIOutputAuditStore(t.TempDir())
 	processor := AISemanticProcessor{
 		Repository:                   repository,
+		ModelProfile:                 legacyFixtureModelProfile(),
 		RequirePersistentTrialBudget: true,
 		OutputAudit:                  store,
 		RequireOutputAudit:           true,

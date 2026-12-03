@@ -48,7 +48,10 @@ func insertHistoricalAIComparisonFixture(t *testing.T, repository *Repository, p
 	if err != nil {
 		t.Fatal(err)
 	}
-	if queued, err := enqueueAITrialWork(ctx, tx, plus.ID, sample); err != nil || queued != sampleSize {
+	// Pre-profile rows must be constructed through the test-only historical
+	// writer. The production queue deliberately rejects configurations without
+	// a frozen approved profile, which is precisely what this fixture models.
+	if queued, err := insertHistoricalAITrialWorkForTest(ctx, tx, plus.ID, sample); err != nil || queued != sampleSize {
 		t.Fatalf("queue historical Plus fixture = %d, %v; want %d, nil", queued, err, sampleSize)
 	}
 	if queued, err := insertHistoricalAITrialWorkForTest(ctx, tx, flash.ID, sample); err != nil || queued != sampleSize {

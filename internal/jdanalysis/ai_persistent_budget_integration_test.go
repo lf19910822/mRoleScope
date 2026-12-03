@@ -70,6 +70,7 @@ func TestAISemanticProcessorPersistentTrialBudgetRecordsReturnedUsage(t *testing
 
 	processor := AISemanticProcessor{
 		Repository:                   repository,
+		ModelProfile:                 testCandidateModelProfile(),
 		RequirePersistentTrialBudget: true,
 		Runner: AIModelAttemptRunner{
 			Client:    notConfiguredAIModelClient{},
@@ -134,6 +135,7 @@ func TestAISemanticProcessorRecoversReservedAttemptWithoutReusingItsNumber(t *te
 
 	summary, err := (AISemanticProcessor{
 		Repository:                   repository,
+		ModelProfile:                 testCandidateModelProfile(),
 		RequirePersistentTrialBudget: true,
 		Runner: AIModelAttemptRunner{
 			Client:    notConfiguredAIModelClient{},
@@ -193,6 +195,7 @@ func TestAISemanticProcessorSafelyFailsInterruptedWorkAfterThirdReservedAttempt(
 
 	summary, err := (AISemanticProcessor{
 		Repository:                   repository,
+		ModelProfile:                 testCandidateModelProfile(),
 		RequirePersistentTrialBudget: true,
 		Runner: AIModelAttemptRunner{
 			Client:    notConfiguredAIModelClient{},
@@ -233,6 +236,7 @@ func TestAISemanticProcessorPersistentTrialBudgetPreservesNanoRMBUsage(t *testin
 	prepared := prepareTestAIPlusTrial(t, repository, technologyConfigurationID, "synthetic-persistent-nano-plus")
 	if _, err := (AISemanticProcessor{
 		Repository:                   repository,
+		ModelProfile:                 testCandidateModelProfile(),
 		RequirePersistentTrialBudget: true,
 		Runner: AIModelAttemptRunner{
 			Client:    tinyUsageNotConfiguredAIModelClient{},
