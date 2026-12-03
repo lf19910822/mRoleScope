@@ -2267,6 +2267,9 @@ type AiAnalysisConfiguration struct {
 	FailedAt                          pgtype.Timestamptz
 	RetiredAt                         pgtype.Timestamptz
 	SafeFailureCode                   pgtype.Text
+	ModelProfileID                    pgtype.Text
+	ModelProfileVersion               pgtype.Text
+	ModelProfileSha256                pgtype.Text
 }
 
 type AiAnalysisPublicationState struct {
