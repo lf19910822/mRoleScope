@@ -38,6 +38,26 @@ const (
 	DimensionLocation   Dimension = "location"
 )
 
+var supportedTrendDimensionsV1 = []Dimension{
+	DimensionTechnology,
+	DimensionProject,
+	DimensionJobFamily,
+	DimensionLocation,
+}
+
+func SupportedTrendDimensionsV1() []Dimension {
+	return append([]Dimension(nil), supportedTrendDimensionsV1...)
+}
+
+func isSupportedTrendDimension(dimension Dimension) bool {
+	for _, supported := range supportedTrendDimensionsV1 {
+		if dimension == supported {
+			return true
+		}
+	}
+	return false
+}
+
 type Metric string
 
 const (
@@ -598,7 +618,7 @@ func validateSubQuery(query SubQuery) error {
 	if strings.TrimSpace(query.ID) == "" || len(query.Expressions) == 0 {
 		return contractError(ErrorMissingField, "sub_queries", "sub-query id and expressions are required")
 	}
-	if query.Dimension != DimensionTechnology && query.Dimension != DimensionProject && query.Dimension != DimensionJobFamily && query.Dimension != DimensionLocation {
+	if !isSupportedTrendDimension(query.Dimension) {
 		return contractError(ErrorInvalidEnum, "dimension", "unsupported dimension")
 	}
 	if query.Dimension != DimensionJobFamily && query.IncludeSecondary != nil {
@@ -623,7 +643,7 @@ func validateCurve(curve DraftCurve) error {
 	if strings.TrimSpace(curve.Label) == "" || strings.TrimSpace(curve.Reason) == "" || len(curve.SubQueryIDs) == 0 {
 		return contractError(ErrorMissingField, "curves", "curve label, reason, and sub-query ids are required")
 	}
-	if curve.Condition.Dimension != DimensionTechnology && curve.Condition.Dimension != DimensionProject && curve.Condition.Dimension != DimensionJobFamily && curve.Condition.Dimension != DimensionLocation {
+	if !isSupportedTrendDimension(curve.Condition.Dimension) {
 		return contractError(ErrorInvalidEnum, "curves.condition.dimension", "unsupported curve dimension")
 	}
 	if curve.Condition.Dimension != DimensionJobFamily && curve.Condition.Operator != nil {

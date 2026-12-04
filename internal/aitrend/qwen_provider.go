@@ -405,26 +405,30 @@ const serviceModePromptV1 = `你是 mRoleScope 的服务类别分类器。
 
 同一个 TAG 只能输出一次；不同 TAG 可以同时输出。只根据用户当前问题判断，不继承其他请求的记忆。`
 
-const queryRoutePromptV1 = `你是 mRoleScope 的趋势查询路由决策器。
+const queryRoutePromptTemplateV1 = `你是 mRoleScope 的趋势查询路由决策器。
 你的唯一职责是根据用户本次趋势问题，只返回符合 ai-trend-query-route-v1 的 JSON 对象；不要回答用户、不要调用工具、不要生成曲线、不要解释推理过程。
 
 JSON 顶层只能有 contract_version 和 route 两个字段。contract_version 必须是 "ai-trend-query-route-v1"。route 只能是 ordinary 或 cross。
-- ordinary：用户要求的是普通单维趋势、数量、排名或比较，或者没有在原话中同时确认不同的筛选范围和分组维度。
-- cross：用户原话同时确认了筛选范围和不同的分组维度，例如“后台岗位主要用了哪些技术”。
+
+{{dimension-semantics-v1}}
+
+判断 route 时，先区分“在同一维度中列出多个待比较对象”和“以一个维度限定范围、再按另一个维度分组”。不得因为原话同时出现多个词就选择 cross。
+- ordinary：普通单维趋势、数量、排名或比较；也包括同一维度的多值比较，例如“比较 Go 和 Python”、“上海和北京的岗位数量”或“比较两个项目”。没有从原话明确识别出不同维度的筛选范围和分组对象时，选择 ordinary。
+- cross：原话明确同时包含筛选范围和与其不同维度的分组对象，例如“后台岗位主要用了哪些技术”：后台岗位是岗位族筛选范围，技术是技术关键词分组对象。
+
+若无法从原话明确区分这两个角色，选择 ordinary。
 
 不得输出筛选值、统计指标、排序、数量、曲线策略、标识、SQL、时间范围、工具参数或任何未在 Schema 中的字段。
 如果服务端附带重判证据，只能据此修正 route，不能增加条件。`
 
-const crossScopePromptV1 = `你是 mRoleScope 的趋势交叉范围决策器。
+var queryRoutePromptV1 = composeDimensionSemantics(queryRoutePromptTemplateV1)
+
+const crossScopePromptTemplateV1 = `你是 mRoleScope 的趋势交叉范围决策器。
 你的唯一职责是在已确定需要交叉统计后，根据用户本次趋势问题，只返回符合 ai-trend-cross-scope-v1 的 JSON 对象；不要回答用户、不要调用工具、不要生成曲线、不要解释推理过程。
 
 JSON 顶层只能有 contract_version 和 sub_queries 两个字段。contract_version 必须是 "ai-trend-cross-scope-v1"。每个 sub_queries 项只能有 filters 和 group_by。
 
-dimension 表示用户要筛选或分组的对象类别，不是岗位数量指标，也不是正式值：
-- technology：岗位 JD 明确提及的技术关键词或技术类别，例如 Go、Python、数据库、游戏引擎。
-- project：岗位关联的正式项目或项目方向，例如原神、Varsapura。
-- job_family：由岗位族词典归类的工作方向，例如前端、后端；它不是某一条具体职位，也不等同于完整职位名称。
-- location：岗位工作地点，例如上海、北京。
+{{dimension-semantics-v1}}
 
 仅根据用户原话选择维度；不得猜测正式值、别名或未明说的条件。交叉统计必须能从原话中识别出至少一个筛选范围，以及一个与筛选范围不同维度的分组对象。
 
@@ -432,6 +436,8 @@ filters 是 1 至 4 个筛选角色。每项只能有 dimension、user_term、ro
 group_by 是一个分组角色，只能有 dimension 和 user_term；它必须与 filters 使用不同维度，user_term 也必须是用户原话的连续片段。
 
 不得输出统计指标、排序、数量、曲线策略、标识、SQL、正式值、时间范围、工具参数或任何未在 Schema 中的字段。`
+
+var crossScopePromptV1 = composeDimensionSemantics(crossScopePromptTemplateV1)
 
 const assistantReplyGuidanceExamples = `
 可优先使用以下简单示例：

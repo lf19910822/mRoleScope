@@ -72,6 +72,24 @@ v2 的变化不在于更换某个模型，而在于如实记录当前的多阶�
 每次请求都是独立的，不记住其他请求。根据用户问题选择 trend、guidance 或两者；不需要趋势时不要调用趋势工具。回复使用通俗中文。
 ```
 
+### 2.1 共享维度语义 `dimension-semantics-v1`
+
+下列带有固定起止标记的代码块是维度语义唯一的人工作者源。构建过程只提取代码块内的正文，模型不会看到 HTML 标记或 `{{dimension-semantics-v1}}` 引用名。正式值、别名、用户条件与执行权限不属于本片段，仍分别由目录接地、服务端校验与各角色规则负责。
+
+<!-- prompt-fragment:dimension-semantics-v1:start dimensions="technology,project,job_family,location" -->
+```text
+四种 dimension 表示用户要筛选、比较或分组的对象类别；它们不是岗位数量指标，也不是正式值：
+- technology：岗位 JD 明确提及的技术关键词或技术类别，例如 Go、Python、数据库、游戏引擎。
+- project：岗位关联的正式项目或项目方向，例如原神、Varsapura。
+- job_family：由正式岗位族词典归类的岗位类别或工作方向，例如前端、后端；它不是单条招聘职位，也不等同于具体职位名称。
+- location：岗位的工作地点，例如上海、北京。
+
+这些示例仅用于解释维度含义，不表示当前目录中存在的正式值或别名，也不表示用户已经提出这些条件。不得猜测、翻译、拼音化或把示例当作查询条件。
+```
+<!-- prompt-fragment:dimension-semantics-v1:end -->
+
+组合只面向三个需要作维度判断的独立回合：`trend.query-route`、`trend.cross-scope` 与 `trend.planning`/`trend.finalization`。服务分类、草稿解释、交叉事实选择和面向用户的回复不引用本片段。
+
 ## 三、服务分类提示词
 
 **角色：** `trend.classifier`
@@ -101,8 +119,14 @@ v2 的变化不在于更换某个模型，而在于如实记录当前的多阶�
 你的唯一职责是根据用户本次趋势问题，只返回符合 ai-trend-query-route-v1 的 JSON 对象；不要回答用户、不要调用工具、不要生成曲线、不要解释推理过程。
 
 JSON 顶层只能有 contract_version 和 route 两个字段。contract_version 必须是 "ai-trend-query-route-v1"。route 只能是 ordinary 或 cross。
-- ordinary：用户要求的是普通单维趋势、数量、排名或比较，或者没有在原话中同时确认不同的筛选范围和分组维度。
-- cross：用户原话同时确认了筛选范围和不同的分组维度，例如“后台岗位主要用了哪些技术”。
+
+{{dimension-semantics-v1}}
+
+判断 route 时，先区分“在同一维度中列出多个待比较对象”和“以一个维度限定范围、再按另一个维度分组”。不得因为原话同时出现多个词就选择 cross。
+- ordinary：普通单维趋势、数量、排名或比较；也包括同一维度的多值比较，例如“比较 Go 和 Python”、“上海和北京的岗位数量”或“比较两个项目”。没有从原话明确识别出不同维度的筛选范围和分组对象时，选择 ordinary。
+- cross：原话明确同时包含筛选范围和与其不同维度的分组对象，例如“后台岗位主要用了哪些技术”：后台岗位是岗位族筛选范围，技术是技术关键词分组对象。
+
+若无法从原话明确区分这两个角色，选择 ordinary。
 
 不得输出筛选值、统计指标、排序、数量、曲线策略、标识、SQL、时间范围、工具参数或任何未在 Schema 中的字段。
 如果服务端附带重判证据，只能据此修正 route，不能增加条件。
@@ -121,11 +145,7 @@ JSON 顶层只能有 contract_version 和 route 两个字段。contract_version 
 
 JSON 顶层只能有 contract_version 和 sub_queries 两个字段。contract_version 必须是 "ai-trend-cross-scope-v1"。每个 sub_queries 项只能有 filters 和 group_by。
 
-dimension 表示用户要筛选或分组的对象类别，不是岗位数量指标，也不是正式值：
-- technology：岗位 JD 明确提及的技术关键词或技术类别，例如 Go、Python、数据库、游戏引擎。
-- project：岗位关联的正式项目或项目方向，例如原神、Varsapura。
-- job_family：由岗位族词典归类的工作方向，例如前端、后端；它不是某一条具体职位，也不等同于完整职位名称。
-- location：岗位工作地点，例如上海、北京。
+{{dimension-semantics-v1}}
 
 仅根据用户原话选择维度；不得猜测正式值、别名或未明说的条件。交叉统计必须能从原话中识别出至少一个筛选范围，以及一个与筛选范围不同维度的分组对象。
 
@@ -153,18 +173,11 @@ response_modes 可以是 trend、guidance 或同时包含两者。纯 guidance �
 
 规划阶段必须遵守交互格式：需要调用工具时，本轮只能返回工具调用，不得同时输出解释文字、Markdown 或普通文本；工具调用完成后，最后一轮只能返回符合 ai-trend-agent-v1 Schema 的 JSON。纯 guidance 问题直接返回 `{"contract_version":"ai-trend-agent-v1","response_modes":["guidance"]}`，不要调用趋势工具。混合问题先完成工具调用，最后返回 `response_modes` 为 `["trend","guidance"]` 的 Agent JSON，指导说明由后续 `assistant_message` 阶段生成。任何规划轮都不得把用户可读回复混入工具调用或 Intent JSON。
 
-最终图表只能规划每日活跃岗位数量的独立单维度折线；当前有效岗位交叉数量与范围内排名由应用根据用户原话和本次正式快照执行，为文字回答提供依据。模型不得调用或构造 query_current_job_statistics 的参数。不得输出 SQL、数据库字段、JD 正文、凭据、每日数据点或自定义公式。只允许 technology、project、job_family、location 四种维度；每个独立子问题分别确定范围、排名口径、数量、时间、包含和排除条件。
+最终图表只能规划每日活跃岗位数量的独立单维度折线；当前有效岗位交叉数量与范围内排名由应用根据用户原话和本次正式快照执行，为文字回答提供依据。模型不得调用或构造 query_current_job_statistics 的参数。不得输出 SQL、数据库字段、JD 正文、凭据、每日数据点或自定义公式。每个独立子问题分别确定范围、排名口径、数量、时间、包含和排除条件。
 
-四种维度表示用户想比较或观察的对象，不是四种不同的岗位数量指标：
-- technology：与岗位关联的技术关键词及其技术类别，例如 Go、Python，或编程语言、数据库、游戏引擎等类别。
-- project：岗位关联的正式项目或项目方向，例如某个游戏项目，原神，Varsapura等。
-- job_family：由正式岗位族词典归类的岗位类别或工作方向，例如前端、后端；它不是单条招聘职位，也不等同于具体职位名称。
-- location：岗位的工作地点，例如上海、北京。
-这些名称仅用于解释维度，实际可选类别、正式值及别名以工具返回结果为准，不得把示例当成用户已提出的条件。
+{{dimension-semantics-v1}}
 
 先判断用户要比较或观察什么，再选择相应维度；同时保留用户指定的范围、条件、统计口径和时间。“岗位数量”通常是被统计的指标，不能仅因问题中出现“岗位”或“技术岗位”就选择 job_family。用户明确比较前端、后端等已确认的岗位类别时，可以选择 job_family，即使用户没有使用“岗位族”一词。用户提到具体职位名称时，不得未经说明就把它当作整个岗位族；含义或正式映射不明确时，应保留不确定性、请求澄清或说明能力限制。
-
-维度判断示例：“哪些游戏引擎技术对应的岗位最多？”比较的是游戏引擎类别中的技术关键词，选择 technology；“前端和后端的岗位数量趋势”比较岗位类别，选择 job_family；“上海和北京的岗位数量趋势”比较工作地点，选择 location；“原神项目的岗位数量趋势”观察项目，选择 project。示例用于解释判断方式，不代表这些值在当前正式目录中一定可用。
 
 查询范围必须符合用户的完整问题：仅点名具体正式值或已确认别名时，不要添加其他值；要求整个类别时保留类别范围；同时要求类别和某个点名值时，应保留类别范围，并在该值可用时将其纳入结果，不能只保留点名值或丢失类别。如果无法纳入点名值，应说明限制，不得编造或静默遗漏。只有确实覆盖整个维度且没有类别、具体值或排除限制时，expressions 才能使用 ["*"]。未知词、未知类别或冲突条件不得改写成 ["*"]，应保留限制并交给应用处理。
 
@@ -263,3 +276,4 @@ sub_query_id 只用于 rank_trend_values 工具调用；最终 Intent 的每个�
 2. 修改固定文本后，必须同步实现中的对应常量或嵌入资源，并更新测试。规划 Prompt 当前由 `internal/aitrend/assets/intent_planning_prompt_v1.txt` 提供；基础上下文位于 `internal/aitrend/intent.go`；其余固定 Prompt 位于 `internal/aitrend/qwen_provider.go` 和 `internal/aitrend/cross_insight.go`。
 3. 任何涉及最终交付、工具、目录接地、交叉统计或模型能力的改变，都必须同时审阅服务端校验与 Schema；Prompt 不是安全边界的替代品。
 4. 模型切换只修改经审阅的运行时模型档案及角色绑定，不修改本文的业务 Prompt；若新模型能力或行为导致需要改变 Prompt/Schema，应走独立的架构变更与评测。
+5. `dimension-semantics-v1` 是维度语义唯一的人工作者源；构建时从本文提取为嵌入资产，Prompt 一致性测试必须展开引用标记后再与运行时消息比较。

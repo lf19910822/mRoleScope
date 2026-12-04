@@ -914,6 +914,96 @@ func TestTrendRunnerQueryRouteAndCrossScopeTransitions(t *testing.T) {
 	})
 }
 
+func TestTrendRunnerKeepsSameDimensionComparisonsOnOrdinaryPath(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	snapshot.options.Projects = append(snapshot.options.Projects, jdserving.FilterOption{Value: "bravo", Label: "Beta"})
+	for _, test := range []struct {
+		name        string
+		query       string
+		dimension   Dimension
+		expressions []string
+		params      string
+	}{
+		{
+			name:        "technology values",
+			query:       "比较 Go 和 Python 的岗位数量趋势",
+			dimension:   DimensionTechnology,
+			expressions: []string{"go", "python"},
+			params:      `[{"dimension":"technology","value":"go","range":"month"},{"dimension":"technology","value":"python","range":"month"}]`,
+		},
+		{
+			name:        "project values",
+			query:       "比较 Alpha 和 Beta 项目的岗位数量趋势",
+			dimension:   DimensionProject,
+			expressions: []string{"alpha", "bravo"},
+			params:      `[{"dimension":"project","value":"alpha","range":"month"},{"dimension":"project","value":"bravo","range":"month"}]`,
+		},
+		{
+			name:        "location values",
+			query:       "上海和北京的岗位数量趋势",
+			dimension:   DimensionLocation,
+			expressions: []string{"上海", "北京"},
+			params:      `[{"dimension":"location","value":"上海","range":"month"},{"dimension":"location","value":"北京","range":"month"}]`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reader := &fakeCrossBatchReader{}
+			provider := &runnerClassifierProvider{
+				tags:        []ServiceTag{ServiceTagTrend},
+				queryRoutes: []QueryRouteDecision{{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteOrdinary}},
+				turns: []scriptedToolTurn{
+					{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(test.params)}}},
+					{Intent: toolIntentJSON("comparison", test.dimension, test.expressions, len(test.expressions))},
+				},
+			}
+			var stats TrendRunStats
+			runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner.StatsSink = func(value TrendRunStats) { stats = value }
+			if err := runner.Run(context.Background(), test.query, func(StreamEvent) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if provider.queryRouteCalls != 1 || provider.crossScopeCalls != 0 || provider.turnCalls != 2 || len(reader.queries) != 0 {
+				t.Fatalf("ordinary comparison entered cross path: route=%d scope=%d planner=%d statistics=%#v", provider.queryRouteCalls, provider.crossScopeCalls, provider.turnCalls, reader.queries)
+			}
+			if stats.QueryShapeRoute != QueryShapeRouteOrdinary || stats.QueryShapeCorrectionStatus != QueryShapeCorrectionNotNeeded {
+				t.Fatalf("ordinary comparison query-shape outcome = %#v", stats)
+			}
+		})
+	}
+}
+
+func TestTrendRunnerRecoversInvalidCrossScopeForProvenOrdinaryComparison(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &fakeCrossBatchReader{}
+	provider := &runnerClassifierProvider{
+		tags:        []ServiceTag{ServiceTagTrend},
+		queryRoutes: []QueryRouteDecision{{ContractVersion: QueryRouteContractVersionV1, Route: QueryRouteCross}},
+		crossScopes: []CrossScopeProposal{{ContractVersion: CrossScopeContractVersionV1}},
+		turns: []scriptedToolTurn{
+			{ToolCalls: []ToolCall{{ID: "summary", Name: ToolBatchTrendSummary, Params: []byte(`[{"dimension":"location","value":"上海","range":"month"},{"dimension":"location","value":"北京","range":"month"}]`)}}},
+			{Intent: toolIntentJSON("locations", DimensionLocation, []string{"上海", "北京"}, 2)},
+		},
+	}
+	var stats TrendRunStats
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.StatsSink = func(value TrendRunStats) { stats = value }
+	if err := runner.Run(context.Background(), "上海和北京的岗位数量趋势", func(StreamEvent) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if provider.queryRouteCalls != 1 || provider.crossScopeCalls != 1 || provider.turnCalls != 2 || len(reader.queries) != 0 {
+		t.Fatalf("invalid cross scope did not recover to ordinary planning: route=%d scope=%d planner=%d statistics=%#v", provider.queryRouteCalls, provider.crossScopeCalls, provider.turnCalls, reader.queries)
+	}
+	if stats.QueryShapeRoute != QueryShapeRouteOrdinary || stats.QueryShapeCorrectionStatus != QueryShapeCorrectionNotNeeded {
+		t.Fatalf("invalid cross scope query-shape outcome = %#v", stats)
+	}
+}
+
 func TestTrendRunnerRequestsQueryShapeBeforeRuleMissAndDeterministicCross(t *testing.T) {
 	ordinaryIntent := Intent{ContractVersion: ContractVersionV1, SubQueries: []SubQuery{{ID: "technology", Dimension: DimensionTechnology, Expressions: []string{"redis"}, Ranking: RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 1}}}, TimeRange: TimeRange{Kind: RangeMonth}, Output: OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine}}
 	ordinaryJSON, err := json.Marshal(ordinaryIntent)
@@ -2136,7 +2226,7 @@ func TestQwenIntentProviderDecodesStructuredResponseWithoutLeakingProviderBody(t
 		if ok && len(messages) > 0 {
 			prompt = messages[0].(map[string]any)["content"].(string)
 		}
-		if !ok || len(messages) == 0 || !strings.Contains(prompt, "将用户趋势问题转换") || !strings.Contains(prompt, "编程语言") || !strings.Contains(prompt, "[\"*\"]") {
+		if !ok || len(messages) == 0 || !strings.Contains(prompt, "将用户趋势问题转换") || !strings.Contains(prompt, DimensionSemanticsV1()) || !strings.Contains(prompt, "[\"*\"]") {
 			t.Fatalf("intent prompt did not separate expressions from metrics: %#v", body["messages"])
 		}
 		writer.Header().Set("Content-Type", "application/json")

@@ -178,3 +178,48 @@ func TestQwenIntentProviderSendsEachTrendTurnToItsRoleProfile(t *testing.T) {
 		t.Fatalf("models=%#v want=%#v", gotModels, wantModels)
 	}
 }
+
+func TestQwenQueryShapeTurnsKeepStrictSchemasAndNoTools(t *testing.T) {
+	want := []struct {
+		schema string
+		prompt string
+		body   string
+	}{
+		{QueryRouteContractVersionV1, queryRoutePromptV1, `{"contract_version":"ai-trend-query-route-v1","route":"ordinary"}`},
+		{CrossScopeContractVersionV1, crossScopePromptV1, `{"contract_version":"ai-trend-cross-scope-v1","sub_queries":[{"filters":[{"dimension":"job_family","user_term":"后台","role":"include"}],"group_by":{"dimension":"technology","user_term":"技术"}}]}`},
+	}
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if requests >= len(want) {
+			t.Fatal("unexpected query-shape request")
+		}
+		var body struct {
+			Messages       []qwenTrendMessage      `json:"messages"`
+			Tools          []qwenTool              `json:"tools"`
+			ResponseFormat qwenTrendResponseFormat `json:"response_format"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		current := want[requests]
+		requests++
+		if len(body.Tools) != 0 || body.ResponseFormat.JSONSchema == nil || !body.ResponseFormat.JSONSchema.Strict || body.ResponseFormat.JSONSchema.Name != current.schema {
+			t.Fatalf("query-shape transport contract = %#v", body)
+		}
+		if len(body.Messages) != 2 || body.Messages[0].Role != "system" || body.Messages[0].Content != current.prompt || strings.Count(body.Messages[0].Content, DimensionSemanticsV1()) != 1 {
+			t.Fatalf("query-shape system message = %#v", body.Messages)
+		}
+		writeQwenResponse(writer, map[string]any{"content": current.body}, 1, 1)
+	}))
+	defer server.Close()
+	provider := testQwenIntentProvider(t, server)
+	if _, err := provider.DecideQueryRoute(context.Background(), "后台岗位主要用了哪些技术？", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DecideCrossScope(context.Background(), "后台岗位主要用了哪些技术？"); err != nil {
+		t.Fatal(err)
+	}
+	if requests != len(want) {
+		t.Fatalf("requests = %d, want %d", requests, len(want))
+	}
+}

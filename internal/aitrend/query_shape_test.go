@@ -1,6 +1,10 @@
 package aitrend
 
-import "testing"
+import (
+	"testing"
+
+	"mrolescope/internal/jdserving"
+)
 
 func TestDecodeQueryShapeDecisionAcceptsBoundedCrossShape(t *testing.T) {
 	decision, err := DecodeQueryShapeDecision([]byte(`{
@@ -167,5 +171,24 @@ func TestHighConfidenceApplicationCrossPlanRecognizesNaturalTechnologyGrouping(t
 	}
 	if _, _, ok := highConfidenceApplicationCrossPlan("C++ 的岗位数量趋势", crossTestSnapshot()); ok {
 		t.Fatal("single-dimension ordinary trend was treated as high-confidence cross statistics")
+	}
+}
+
+func TestHighConfidenceApplicationCrossPlanRequiresDifferentGroupingDimension(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	snapshot.options.Projects = append(snapshot.options.Projects, jdserving.FilterOption{Value: "bravo", Label: "Beta"})
+	for _, query := range []string{
+		"比较 Go 和 Python 的岗位数量趋势",
+		"比较 Alpha 和 Beta 项目的岗位数量趋势",
+		"上海和北京的岗位数量趋势",
+	} {
+		t.Run(query, func(t *testing.T) {
+			if _, _, ok := highConfidenceApplicationCrossPlan(query, snapshot); ok {
+				t.Fatalf("same-dimension comparison was treated as high-confidence cross statistics: %q", query)
+			}
+		})
+	}
+	if _, _, ok := highConfidenceApplicationCrossPlan("后台岗位主要用了哪些技术？", snapshot); !ok {
+		t.Fatal("confirmed filter plus different grouping dimension lost high-confidence cross statistics")
 	}
 }

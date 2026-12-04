@@ -57,6 +57,11 @@ func approvedPromptBlock(t *testing.T, document, heading string) string {
 	if !ok {
 		t.Fatalf("prompt block for %q is not closed", heading)
 	}
+	if count := strings.Count(prompt, dimensionSemanticsInclude); count > 1 {
+		t.Fatalf("prompt block for %q includes %q %d times", heading, dimensionSemanticsInclude, count)
+	} else if count == 1 {
+		prompt = strings.Replace(prompt, dimensionSemanticsInclude, DimensionSemanticsV1(), 1)
+	}
 	return prompt
 }
 
