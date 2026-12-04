@@ -10,21 +10,35 @@
 
 Before an isolated Flash comparison, the runtime `trend.cross-scope` system
 prompt SHALL exactly match the reviewed corresponding block in
-`AI趋势智能体提示词-v2.md`. The baseline SHALL explain the existing
-technology, project, job-family, and location semantic dimensions, forbid
-guessing formal values or unstated conditions, and require different filter
-and grouping dimensions for cross statistics. It MUST NOT add formal values,
-execution fields, repository-path access, or authority outside the existing
-schema and server validation.
-
-Both Flash and Plus SHALL run against the same immutable API revision and this
-same prompt baseline for a comparison result to be valid.
+`AI趋势智能体提示词-v2.md`.
 
 #### Scenario: Reviewer applies an approved clarification before the gate
 - **WHEN** the reviewed v2 cross-scope block adds dimension semantics before a
   Flash admission run
-- **THEN** the runtime prompt-document parity check passes and both candidate
-  and baseline use that unchanged text
+- **THEN** the runtime prompt-document parity check passes with no added
+  execution authority
+
+### Requirement: Prompt baseline defines only semantic scope
+
+The baseline SHALL explain the existing technology, project, job-family, and
+location semantic dimensions, forbid guessing formal values or unstated
+conditions, and require different filter and grouping dimensions for cross
+statistics. It MUST NOT add formal values, execution fields, repository-path
+access, or authority outside the existing schema and server validation.
+
+#### Scenario: Scope model receives the reviewed semantic definitions
+- **WHEN** the model decides a semantic cross scope
+- **THEN** it receives dimension meanings but no formal values or execution
+  authority
+
+### Requirement: Candidate and baseline use one immutable revision
+
+Both Flash and Plus SHALL run against the same immutable API revision and this
+same prompt baseline for a comparison result to be valid.
+
+#### Scenario: Reviewer compares the candidate with the baseline
+- **WHEN** a reviewer runs the Flash candidate and the Plus baseline
+- **THEN** both use the same immutable API revision and unchanged prompt text
 
 ### Requirement: Benchmark cases cover normal, cross, and safe-boundary routing
 
