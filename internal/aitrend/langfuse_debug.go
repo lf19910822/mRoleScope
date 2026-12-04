@@ -225,6 +225,10 @@ func (sink *LangfuseDebugSink) Record(event DebugTraceEvent) error {
 		span := sink.startSpan("draft", "span", sink.root.SpanID)
 		span.Output = marshalDebugValue(event.Draft)
 		sink.spans = append(sink.spans, span)
+	case DebugEventDelivery:
+		span := sink.startSpan("delivery_summary", "span", sink.root.SpanID)
+		span.Output = marshalDebugValue(event.Delivery)
+		sink.spans = append(sink.spans, span)
 	case DebugEventTerminal:
 		span := sink.startSpan("terminal", "span", sink.root.SpanID)
 		span.Output = safeErrorJSON(event.Error)

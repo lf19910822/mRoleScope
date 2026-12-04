@@ -20,7 +20,9 @@ type applicationCrossChartPlan struct {
 	mentions       []crossScopeMention
 	exclusions     []crossScopeMention
 	groupBy        Dimension
+	groupBys       []Dimension
 	rankingLimit   int
+	rankingLimits  map[Dimension]int
 	groupRequested bool
 }
 
@@ -87,28 +89,38 @@ func applicationCrossQueriesForClause(clause crossScopeClause, clauseIndex int) 
 		return nil, contractError(ErrorMissingField, "conditions", "无法从用户问题确认统计条件")
 	}
 	exclusions := applicationCrossExclusions(clause.mentions)
-	queries := make([]CrossStatisticsQuery, 0, len(variants))
-	for variantIndex, conditions := range variants {
-		query := CrossStatisticsQuery{
-			ID:               fmt.Sprintf("scope-%d-%d", clauseIndex+1, variantIndex+1),
-			Conditions:       conditions,
-			Exclusions:       exclusions,
-			GroupBy:          clause.groupBy,
-			IncludeSecondary: applicationCrossIncludeSecondary(clause.text),
-			Time:             applicationCrossTime(clause.text),
-		}
-		if query.GroupBy != "" {
-			if strings.Contains(clause.text, "全部") || strings.Contains(clause.text, "所有") {
-				limit := 0
-				query.RankingLimit = &limit
-			} else if limit, ok := crossRequestedRankingLimit(clause.text); ok {
-				query.RankingLimit = &limit
-			} else if isExplicitSingleRankingQuery(clause.text) {
-				limit := 1
-				query.RankingLimit = &limit
+	groupings := clause.groupings()
+	if len(groupings) == 0 {
+		groupings = []Dimension{""}
+	}
+	queries := make([]CrossStatisticsQuery, 0, len(variants)*len(groupings))
+	for groupingIndex, grouping := range groupings {
+		for variantIndex, conditions := range variants {
+			id := fmt.Sprintf("scope-%d-%d", clauseIndex+1, variantIndex+1)
+			if len(groupings) > 1 {
+				id = fmt.Sprintf("scope-%d-%d-%d", clauseIndex+1, groupingIndex+1, variantIndex+1)
 			}
+			query := CrossStatisticsQuery{
+				ID:               id,
+				Conditions:       conditions,
+				Exclusions:       exclusions,
+				GroupBy:          grouping,
+				IncludeSecondary: applicationCrossIncludeSecondary(clause.text),
+				Time:             applicationCrossTime(clause.text),
+			}
+			if query.GroupBy != "" {
+				if strings.Contains(clause.text, "全部") || strings.Contains(clause.text, "所有") {
+					limit := 0
+					query.RankingLimit = &limit
+				} else if limit, ok := crossRequestedRankingLimit(clause.text); ok {
+					query.RankingLimit = &limit
+				} else if isExplicitSingleRankingQuery(clause.text) {
+					limit := 1
+					query.RankingLimit = &limit
+				}
+			}
+			queries = append(queries, query)
 		}
-		queries = append(queries, query)
 	}
 	return queries, nil
 }
@@ -247,7 +259,7 @@ func applicationCrossTime(text string) CrossTime {
 }
 
 func buildApplicationCrossChartPlan(scope crossScopeEvidence) applicationCrossChartPlan {
-	result := applicationCrossChartPlan{}
+	result := applicationCrossChartPlan{rankingLimits: make(map[Dimension]int)}
 	appendMentions := func(mentions []crossScopeMention) {
 		for _, mention := range mentions {
 			if mention.excluded {
@@ -257,20 +269,39 @@ func buildApplicationCrossChartPlan(scope crossScopeEvidence) applicationCrossCh
 			result.mentions = append(result.mentions, mention)
 		}
 	}
+	addGroupings := func(clause crossScopeClause) {
+		for _, grouping := range clause.groupings() {
+			duplicate := false
+			for _, existing := range result.groupBys {
+				if existing == grouping {
+					duplicate = true
+					break
+				}
+			}
+			if duplicate {
+				continue
+			}
+			result.groupBys = append(result.groupBys, grouping)
+			result.groupRequested = true
+			limit := DefaultRankingLimit
+			if explicit, ok := crossRequestedRankingLimit(clause.text); ok {
+				limit = explicit
+			} else if isExplicitSingleRankingQuery(clause.text) {
+				limit = 1
+			}
+			result.rankingLimits[grouping] = limit
+		}
+		if result.groupBy == "" && len(result.groupBys) > 0 {
+			result.groupBy = result.groupBys[0]
+			result.rankingLimit = result.rankingLimits[result.groupBy]
+		}
+	}
 	for _, clause := range scope.clauses {
 		if clause.statistics || !crossPresentationOnlyClause(clause.text) {
 			continue
 		}
 		appendMentions(clause.mentions)
-		if clause.groupBy != "" {
-			result.groupBy = clause.groupBy
-			result.groupRequested = true
-			if limit, ok := crossRequestedRankingLimit(clause.text); ok {
-				result.rankingLimit = limit
-			} else if isExplicitSingleRankingQuery(clause.text) {
-				result.rankingLimit = 1
-			}
-		}
+		addGroupings(clause)
 	}
 	if len(result.mentions) == 0 {
 		for _, clause := range scope.clauses {
@@ -283,16 +314,10 @@ func buildApplicationCrossChartPlan(scope crossScopeEvidence) applicationCrossCh
 	}
 	if !result.groupRequested {
 		for _, clause := range scope.clauses {
-			if !clause.statistics || clause.groupBy == "" {
+			if !clause.statistics || len(clause.groupings()) == 0 {
 				continue
 			}
-			result.groupBy = clause.groupBy
-			result.groupRequested = true
-			if limit, ok := crossRequestedRankingLimit(clause.text); ok {
-				result.rankingLimit = limit
-			} else if isExplicitSingleRankingQuery(clause.text) {
-				result.rankingLimit = 1
-			}
+			addGroupings(clause)
 			break
 		}
 	}
@@ -302,6 +327,26 @@ func buildApplicationCrossChartPlan(scope crossScopeEvidence) applicationCrossCh
 	result.mentions = applicationCrossUniqueMentions(result.mentions)
 	result.exclusions = applicationCrossUniqueMentions(result.exclusions)
 	return result
+}
+
+func (plan applicationCrossChartPlan) groupings() []Dimension {
+	if len(plan.groupBys) > 0 {
+		return append([]Dimension(nil), plan.groupBys...)
+	}
+	if plan.groupBy == "" {
+		return nil
+	}
+	return []Dimension{plan.groupBy}
+}
+
+func (plan applicationCrossChartPlan) rankingLimitFor(grouping Dimension) int {
+	if limit, ok := plan.rankingLimits[grouping]; ok && limit > 0 {
+		return limit
+	}
+	if grouping == plan.groupBy && plan.rankingLimit > 0 {
+		return plan.rankingLimit
+	}
+	return DefaultRankingLimit
 }
 
 func applicationCrossUniqueMentions(mentions []crossScopeMention) []crossScopeMention {
@@ -318,63 +363,140 @@ func applicationCrossUniqueMentions(mentions []crossScopeMention) []crossScopeMe
 	return result
 }
 
-// trendIntent derives every curve from direct user wording or a verified
-// current-job-statistics group. It never accepts a model-proposed group value.
+// trendIntent retains the legacy deterministic entry point. The caller that
+// has a presentation allocator uses the same verified sources with a
+// validated decision instead.
 func (plan applicationCrossPlan) trendIntent(records []crossStatisticsRecord, snapshot *ServingSnapshot) (Intent, error) {
-	exclusions, err := applicationCrossTrendExclusions(plan.chart.exclusions, snapshot)
+	presentation, err := plan.presentationPlan(records, snapshot)
 	if err != nil {
 		return Intent{}, err
 	}
-	intent := Intent{
-		ContractVersion: ContractVersionV1,
-		TimeRange:       TimeRange{Kind: RangeMonth},
-		Output:          OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine},
+	return plan.trendIntentForPresentation(presentation, DeterministicCrossPresentationDecision(presentation))
+}
+
+// presentationPlan constructs every possible curve candidate from verified
+// direct conditions and verified ranking records. No model-produced value can
+// reach this plan.
+func (plan applicationCrossPlan) presentationPlan(records []crossStatisticsRecord, snapshot *ServingSnapshot) (CrossPresentationPlan, error) {
+	exclusions, err := applicationCrossTrendExclusions(plan.chart.exclusions, snapshot)
+	if err != nil {
+		return CrossPresentationPlan{}, err
 	}
-	used := make(map[string]bool)
-	appendSubQuery := func(dimension Dimension, value string, category bool, includeSecondary *bool, prefix string) {
-		key := crossScopeMentionKey(dimension, value, category)
-		if used[key] || len(intent.SubQueries) >= MaxCurves {
-			return
-		}
-		used[key] = true
-		id := fmt.Sprintf("%s-%d", prefix, len(intent.SubQueries)+1)
-		// A category is a verified set of formal values.  Its curves are still
-		// independent single-dimension series, but limiting the set to one here
-		// would silently drop every value after the resolver's first candidate.
-		// Direct concrete conditions remain one curve each.
-		limit := 1
-		if category {
-			limit = DefaultRankingLimit
-		}
-		intent.SubQueries = append(intent.SubQueries, SubQuery{
-			ID: id, Dimension: dimension, Expressions: []string{value}, IncludeSecondary: includeSecondary,
-			Exclusions: append([]string(nil), exclusions[dimension]...),
-			Ranking:    RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: limit},
+	presentation := CrossPresentationPlan{Capacity: MaxCurves}
+	order := 0
+	if direct := plan.directPresentationCandidates(snapshot, exclusions); len(direct) > 0 {
+		presentation.Sources = append(presentation.Sources, PresentationSource{
+			ID: "direct-conditions", Kind: PresentationSourceDirect, Available: len(direct), Required: true, Order: order, candidates: direct,
 		})
+		order++
 	}
-	for _, mention := range plan.chart.mentions {
-		appendSubQuery(mention.dimension, mention.value, mention.category, nil, "cross-condition")
-	}
-	if plan.chart.groupRequested {
-		record, ok := applicationCrossGroupingRecord(records, plan.chart)
+	for _, grouping := range plan.chart.groupings() {
+		record, ok := applicationCrossGroupingRecord(records, plan.chart, grouping)
 		if !ok || len(record.result.Groups) == 0 {
-			return Intent{}, contractError(ErrorUnavailableValue, "curves", "当前统计没有可用于趋势图的正式分组")
+			presentation.missingGroupings = append(presentation.missingGroupings, grouping)
+			continue
 		}
 		includeSecondary := record.query.IncludeSecondary
-		if plan.chart.groupBy == DimensionJobFamily && includeSecondary == nil {
+		if grouping == DimensionJobFamily && includeSecondary == nil {
 			value := true
 			includeSecondary = &value
 		}
-		limit := plan.chart.rankingLimit
+		limit := plan.chart.rankingLimitFor(grouping)
 		if limit <= 0 || limit > MaxCurves {
 			limit = MaxCurves
 		}
+		candidates := make([]presentationCandidate, 0, limit)
 		for index, group := range record.result.Groups {
-			if index >= limit || len(intent.SubQueries) >= MaxCurves {
+			if index >= limit {
 				break
 			}
-			appendSubQuery(plan.chart.groupBy, group.Value, false, includeSecondary, "cross-ranking")
+			candidates = append(candidates, presentationCandidate{
+				Dimension: grouping, Value: group.Value, IncludeSecondary: includeSecondary,
+				Exclusions: append([]string(nil), exclusions[grouping]...), Prefix: "cross-ranking",
+			})
 		}
+		if len(candidates) == 0 {
+			continue
+		}
+		presentation.Sources = append(presentation.Sources, PresentationSource{
+			ID: "ranking-" + string(grouping), Kind: PresentationSourceRanking, Available: len(candidates), Required: true, Order: order, candidates: candidates,
+		})
+		order++
+	}
+	if len(presentation.Sources) == 0 {
+		return CrossPresentationPlan{}, contractError(ErrorUnavailableValue, "curves", "当前统计没有可用于趋势图的正式分组")
+	}
+	return presentation, nil
+}
+
+func (plan applicationCrossPlan) directPresentationCandidates(snapshot *ServingSnapshot, exclusions map[Dimension][]string) []presentationCandidate {
+	result := make([]presentationCandidate, 0, len(plan.chart.mentions))
+	seen := make(map[string]bool)
+	appendCandidate := func(dimension Dimension, value string) {
+		key := string(dimension) + "\x00" + value
+		if value == "" || seen[key] || len(result) >= MaxCurves {
+			return
+		}
+		for _, excluded := range exclusions[dimension] {
+			if excluded == value {
+				return
+			}
+		}
+		seen[key] = true
+		result = append(result, presentationCandidate{Dimension: dimension, Value: value, Exclusions: append([]string(nil), exclusions[dimension]...), Prefix: "cross-condition"})
+	}
+	for _, mention := range plan.chart.mentions {
+		if !mention.category {
+			appendCandidate(mention.dimension, mention.value)
+			continue
+		}
+		if snapshot == nil {
+			continue
+		}
+		values, _, ok := snapshot.categoryValues(mention.value)
+		if !ok {
+			continue
+		}
+		for _, value := range values {
+			appendCandidate(mention.dimension, value.Value)
+		}
+	}
+	return result
+}
+
+// trendIntentForPresentation selects only the first server-ordered candidates
+// from each allocated source. The decision contains counts, never values.
+func (plan applicationCrossPlan) trendIntentForPresentation(presentation CrossPresentationPlan, decision CrossPresentationDecision) (Intent, error) {
+	if err := ValidateCrossPresentationDecision(decision, presentation); err != nil {
+		return Intent{}, err
+	}
+	counts := make(map[string]int, len(decision.Allocations))
+	for _, allocation := range decision.Allocations {
+		counts[allocation.SourceID] = allocation.Count
+	}
+	intent := Intent{ContractVersion: ContractVersionV1, TimeRange: TimeRange{Kind: RangeMonth}, Output: OutputIntent{SeriesMetric: SeriesMetricDailyActiveJobs, ChartType: ChartTypeLine}}
+	seen := make(map[string]bool)
+	for _, source := range presentation.Sources {
+		count := counts[source.ID]
+		for index, candidate := range source.candidates {
+			if index >= count || len(intent.SubQueries) >= MaxCurves {
+				break
+			}
+			key := string(candidate.Dimension) + "\x00" + candidate.Value
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			intent.SubQueries = append(intent.SubQueries, SubQuery{
+				ID: fmt.Sprintf("%s-%d", candidate.Prefix, len(intent.SubQueries)+1), Dimension: candidate.Dimension,
+				Expressions: []string{candidate.Value}, IncludeSecondary: candidate.IncludeSecondary,
+				Exclusions: append([]string(nil), candidate.Exclusions...),
+				Ranking:    RankingIntent{Metric: MetricAverageDailyActiveJobs, Order: OrderDescending, Limit: 1},
+			})
+		}
+	}
+	if len(intent.SubQueries) == 0 {
+		return Intent{}, contractError(ErrorUnavailableValue, "curves", "当前统计没有可用于趋势图的正式分组")
 	}
 	return intent, nil
 }
@@ -415,9 +537,9 @@ func applicationCrossTrendExclusions(mentions []crossScopeMention, snapshot *Ser
 	return result, nil
 }
 
-func applicationCrossGroupingRecord(records []crossStatisticsRecord, chart applicationCrossChartPlan) (crossStatisticsRecord, bool) {
+func applicationCrossGroupingRecord(records []crossStatisticsRecord, chart applicationCrossChartPlan, grouping Dimension) (crossStatisticsRecord, bool) {
 	for _, record := range records {
-		if record.query.GroupBy != chart.groupBy {
+		if record.query.GroupBy != grouping {
 			continue
 		}
 		if !applicationCrossRecordMatchesMentions(record, chart.mentions) {

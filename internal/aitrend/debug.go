@@ -43,6 +43,27 @@ type DebugTraceEvent struct {
 	ModelProfileSHA256         string                     `json:"model_profile_sha256,omitempty"`
 	InputTokens                int                        `json:"input_tokens,omitempty"`
 	OutputTokens               int                        `json:"output_tokens,omitempty"`
+	Delivery                   *DebugDeliverySummary      `json:"delivery,omitempty"`
+}
+
+// DebugDeliverySummary is the final, redacted delivery fact used by DEBUG
+// review and controlled evaluation. It deliberately records only bounded
+// enums and counts; it never contains question text, formal values, model
+// content, JD material, transport data, or a Langfuse trace identity.
+type DebugDeliverySummary struct {
+	FinalStatus             StreamStatus             `json:"final_status"`
+	Limitation              CrossFallbackLimitation  `json:"limitation,omitempty"`
+	CrossStatisticsExecuted bool                     `json:"cross_statistics_executed"`
+	StatisticsGroupings     []Dimension              `json:"statistics_groupings,omitempty"`
+	DraftCurves             []DebugDraftCurveSummary `json:"draft_curves,omitempty"`
+}
+
+// DebugDraftCurveSummary aggregates delivered curve semantics without
+// retaining a label, formal value, sub-query identifier, or explanation.
+type DebugDraftCurveSummary struct {
+	Dimension Dimension              `json:"dimension"`
+	Source    PresentationSourceKind `json:"source"`
+	Count     int                    `json:"count"`
 }
 
 const (
@@ -57,6 +78,7 @@ const (
 	DebugEventTerminal      = "terminal"
 	DebugEventTraceLink     = "trace_link"
 	DebugEventQueryShape    = "query_shape"
+	DebugEventDelivery      = "delivery_summary"
 )
 
 const debugProviderBodyLimit = 4 << 20
@@ -126,6 +148,7 @@ func (recorder *DebugTraceRecorder) Record(event DebugTraceEvent) error {
 	event.ModelProfileVersion = boundedProfileIdentity(event.ModelProfileVersion, 128)
 	event.ModelProfileModel = boundedProfileIdentity(event.ModelProfileModel, 128)
 	event.ModelProfileSHA256 = boundedProfileIdentity(event.ModelProfileSHA256, 64)
+	event.Delivery = sanitizeDebugDeliverySummary(event.Delivery)
 	if event.InputTokens < 0 {
 		event.InputTokens = 0
 	}
@@ -150,6 +173,63 @@ func (recorder *DebugTraceRecorder) Record(event DebugTraceEvent) error {
 	recorder.sequence = event.Sequence
 	recorder.bytes += len(encoded)
 	return nil
+}
+
+func sanitizeDebugDeliverySummary(summary *DebugDeliverySummary) *DebugDeliverySummary {
+	if summary == nil || !isDebugTerminalStatus(summary.FinalStatus) {
+		return nil
+	}
+	result := &DebugDeliverySummary{
+		FinalStatus:             summary.FinalStatus,
+		CrossStatisticsExecuted: summary.CrossStatisticsExecuted,
+	}
+	if validCrossFallbackLimitation(summary.Limitation) {
+		result.Limitation = summary.Limitation
+	}
+	seenGroupings := make(map[Dimension]bool, len(summary.StatisticsGroupings))
+	for _, dimension := range summary.StatisticsGroupings {
+		if !isSupportedTrendDimension(dimension) || seenGroupings[dimension] || len(result.StatisticsGroupings) >= len(supportedTrendDimensionsV1) {
+			continue
+		}
+		seenGroupings[dimension] = true
+		result.StatisticsGroupings = append(result.StatisticsGroupings, dimension)
+	}
+	curveCount := 0
+	for _, curve := range summary.DraftCurves {
+		if !isSupportedTrendDimension(curve.Dimension) || (curve.Source != PresentationSourceDirect && curve.Source != PresentationSourceRanking) || curve.Count < 1 || curve.Count > MaxCurves || curveCount+curve.Count > MaxCurves {
+			continue
+		}
+		curveCount += curve.Count
+		result.DraftCurves = append(result.DraftCurves, DebugDraftCurveSummary{
+			Dimension: curve.Dimension,
+			Source:    curve.Source,
+			Count:     curve.Count,
+		})
+	}
+	return result
+}
+
+func cloneDebugDeliverySummary(summary *DebugDeliverySummary) *DebugDeliverySummary {
+	copy := sanitizeDebugDeliverySummary(summary)
+	if copy == nil {
+		return nil
+	}
+	copy.StatisticsGroupings = append([]Dimension(nil), copy.StatisticsGroupings...)
+	copy.DraftCurves = append([]DebugDraftCurveSummary(nil), copy.DraftCurves...)
+	return copy
+}
+
+func isDebugTerminalStatus(status StreamStatus) bool {
+	return status == StreamSuccess || status == StreamPartial || status == StreamFailure || status == StreamStopped
+}
+
+func validCrossFallbackLimitation(limitation CrossFallbackLimitation) bool {
+	switch limitation {
+	case CrossFallbackUnsupportedUnion, CrossFallbackUnavailableStatistics, CrossFallbackPartialGroupFailure, CrossFallbackUnverifiedScope:
+		return true
+	default:
+		return false
+	}
 }
 
 func boundedProfileIdentity(value string, maximum int) string {

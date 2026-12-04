@@ -17,15 +17,16 @@ const (
 	DocumentVersionV1      = "v1"
 	ProviderQwenCompatible = "qwen-compatible"
 
-	RoleTrendClassifier       Role = "trend.classifier"
-	RoleTrendQueryRoute       Role = "trend.query-route"
-	RoleTrendCrossScope       Role = "trend.cross-scope"
-	RoleTrendPlanning         Role = "trend.planning"
-	RoleTrendFinalization     Role = "trend.finalization"
-	RoleTrendDraftExplanation Role = "trend.draft-explanation"
-	RoleTrendCrossInsight     Role = "trend.cross-insight"
-	RoleTrendAssistantReply   Role = "trend.assistant-reply"
-	RoleJDAnalysis            Role = "jd-analysis"
+	RoleTrendClassifier        Role = "trend.classifier"
+	RoleTrendQueryRoute        Role = "trend.query-route"
+	RoleTrendCrossScope        Role = "trend.cross-scope"
+	RoleTrendCrossPresentation Role = "trend.cross-presentation"
+	RoleTrendPlanning          Role = "trend.planning"
+	RoleTrendFinalization      Role = "trend.finalization"
+	RoleTrendDraftExplanation  Role = "trend.draft-explanation"
+	RoleTrendCrossInsight      Role = "trend.cross-insight"
+	RoleTrendAssistantReply    Role = "trend.assistant-reply"
+	RoleJDAnalysis             Role = "jd-analysis"
 )
 
 var profileIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -295,7 +296,7 @@ func (profile Profile) supports(requirement Requirement) bool {
 
 func knownRole(role Role) bool {
 	switch role {
-	case RoleTrendClassifier, RoleTrendQueryRoute, RoleTrendCrossScope,
+	case RoleTrendClassifier, RoleTrendQueryRoute, RoleTrendCrossScope, RoleTrendCrossPresentation,
 		RoleTrendPlanning, RoleTrendFinalization, RoleTrendDraftExplanation,
 		RoleTrendCrossInsight, RoleTrendAssistantReply, RoleJDAnalysis:
 		return true

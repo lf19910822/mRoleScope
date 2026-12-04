@@ -56,6 +56,7 @@ type TrendRunStats struct {
 	ReplyQualityWarnings       []string
 	QueryShapeRoute            QueryShapeRoute
 	QueryShapeCorrectionStatus QueryShapeCorrectionStatus
+	Delivery                   *DebugDeliverySummary
 	StartedAt                  time.Time
 	CompletedAt                time.Time
 }
@@ -141,8 +142,11 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	var result OrchestrationResult
 	var draft *Draft
 	var replyQualityWarnings []string
+	var deliverySummary *DebugDeliverySummary
 	queryShapeRoute := QueryShapeRouteNotAttempted
 	queryShapeCorrectionStatus := QueryShapeCorrectionNotNeeded
+	var crossDeliveryLimitation CrossFallbackLimitation
+	crossStatisticsExecuted := false
 	defer func() {
 		if runner == nil || runner.StatsSink == nil {
 			return
@@ -177,6 +181,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 			ReplyQualityWarnings:       append([]string(nil), replyQualityWarnings...),
 			QueryShapeRoute:            queryShapeRoute,
 			QueryShapeCorrectionStatus: queryShapeCorrectionStatus,
+			Delivery:                   cloneDebugDeliverySummary(deliverySummary),
 			Intent: func() *Intent {
 				if result.Intent.ContractVersion == "" {
 					return nil
@@ -201,6 +206,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	var crossRun *crossStatisticsSession
 	crossRequired := false
 	var applicationCrossToolResult *ToolCallResult
+	crossPresentationRationale := ""
 	crossUsage := func(input, output int) {
 		inputTokens += input
 		outputTokens += output
@@ -216,6 +222,13 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		}
 		if event.Type == StreamEventValidation {
 			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventValidation, Tool: event.Tool, Status: string(event.Status), Error: event.Error, Params: debugJSON(event.Params)}); err != nil {
+				return err
+			}
+		}
+		if event.Type == StreamEventDone {
+			summary := buildDebugDeliverySummary(event.Status, crossDeliveryLimitation, crossStatisticsExecuted, crossRun, draft)
+			deliverySummary = &summary
+			if err := recordDebug(ctx, DebugTraceEvent{Type: DebugEventDelivery, Delivery: &summary, Status: string(event.Status)}); err != nil {
 				return err
 			}
 		}
@@ -488,7 +501,16 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		return err
 	}
 	finishCrossWithoutDraft := func(runErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		result.Partial = true
+		if !validCrossFallbackLimitation(crossDeliveryLimitation) {
+			crossDeliveryLimitation = crossFallbackLimitationForScope(crossRun.scope)
+			if crossStatisticsExecuted && len(crossRun.records) == 0 {
+				crossDeliveryLimitation = CrossFallbackUnavailableStatistics
+			}
+		}
 		if deliveryErr := emitCrossChartUnavailable(ctx, streamEmit); deliveryErr != nil {
 			runner.persistAudit(ctx, query, result, nil, inputTokens, outputTokens, auditOperations, auditStarted, deliveryErr)
 			return deliveryErr
@@ -501,14 +523,69 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		runner.persistAudit(ctx, query, result, nil, inputTokens, outputTokens, auditOperations, auditStarted, runErr)
 		return doneErr
 	}
+	finishCrossWithSafeFallback := func(runErr error, limitation CrossFallbackLimitation) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		crossDeliveryLimitation = limitation
+		fallback, fallbackErr := BuildSafeFallbackPlan(crossRun.scope, tools.Snapshot, limitation)
+		if fallbackErr != nil {
+			return finishCrossWithoutDraft(runErr)
+		}
+		fallbackGroups := candidateGroups(fallback.Intent, resolver)
+		if len(fallbackGroups) == 0 {
+			return finishCrossWithoutDraft(runErr)
+		}
+		fallbackResults := make([]ToolCallResult, 0, len(fallbackGroups))
+		if _, summaryErr := completeMissingTrendSummaries(ctx, registry, fallbackGroups, fallback.Intent, &fallbackResults, streamEmit); summaryErr != nil {
+			return finishCrossWithoutDraft(runErr)
+		}
+		applySummaryScores(fallbackGroups, fallbackResults, fallback.Intent)
+		filterCandidatesToSummaryResults(fallbackGroups, fallbackResults)
+		filterFailedSummaryCandidates(fallbackGroups, fallbackResults)
+		fallbackDraft, draftErr := BuildDraft(fallbackGroups, DraftBuildOptions{
+			Warnings:       []string{"交叉统计无法完整计算，已保留可确认的独立趋势。"},
+			Explanation:    "交叉统计本次无法完整计算，以下曲线分别表示可确认的独立条件。",
+			PartialFailure: true,
+		})
+		if draftErr != nil || len(fallbackDraft.Curves) == 0 {
+			return finishCrossWithoutDraft(runErr)
+		}
+		if scopeErr := validateCrossDraftScope(fallbackDraft, crossRun, tools.Snapshot); scopeErr != nil {
+			return finishCrossWithoutDraft(runErr)
+		}
+		if emitErr := emitValidatedDraft(ctx, registry, fallbackDraft, streamEmit); emitErr != nil {
+			return finishCrossWithoutDraft(runErr)
+		}
+		draft = &fallbackDraft
+		result.Partial = true
+		result.ToolResults = append(result.ToolResults, fallbackResults...)
+		if debugErr := recordDebug(ctx, DebugTraceEvent{Type: DebugEventDraft, Draft: draft}); debugErr != nil {
+			return debugErr
+		}
+		if emitErr := streamEmit(StreamEvent{Type: StreamEventDraft, Status: StreamPartial, Draft: draft}); emitErr != nil {
+			return emitErr
+		}
+		reason := crossUnavailableReason(crossRun)
+		if reason == "" {
+			reason = crossFallbackReason(limitation)
+		}
+		if deliveryErr := runner.emitCrossResults(ctx, crossRun.records, tools.Snapshot, true, reason, streamEmit, crossUsage); deliveryErr != nil {
+			return deliveryErr
+		}
+		doneErr := streamEmit(StreamEvent{Type: StreamEventDone, Status: StreamPartial})
+		runner.persistAudit(ctx, query, result, draft, inputTokens, outputTokens, auditOperations, auditStarted, runErr)
+		return doneErr
+	}
 	if crossRequired {
 		// The application owns this boundary: formal snapshot -> statistics
 		// plan -> verified group values -> independent curve candidates. The
 		// model cannot supply or repair cross-statistics sub_queries.
 		applicationPlan, planErr := buildApplicationCrossPlan(crossRun.scope)
 		if planErr != nil {
-			return finishCrossWithoutDraft(planErr)
+			return finishCrossWithSafeFallback(planErr, crossFallbackLimitationForScope(crossRun.scope))
 		}
+		crossStatisticsExecuted = true
 		crossResult, statisticsErr := executeApplicationCrossStatistics(ctx, registry, applicationPlan.statistics, streamEmit)
 		applicationCrossToolResult = &crossResult
 		result = OrchestrationResult{
@@ -523,19 +600,58 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 			AgentResponse:              AgentResponse{ContractVersion: AgentContractVersionV1, ResponseModes: []ResponseMode{ResponseModeTrend}},
 		}
 		if statisticsErr != nil {
-			return finishCrossWithoutDraft(statisticsErr)
+			return finishCrossWithSafeFallback(statisticsErr, CrossFallbackUnavailableStatistics)
 		}
-		plannedIntent, planErr = applicationPlan.trendIntent(crossRun.records, tools.Snapshot)
+		presentation, presentationErr := applicationPlan.presentationPlan(crossRun.records, tools.Snapshot)
+		if presentationErr != nil {
+			return finishCrossWithSafeFallback(presentationErr, CrossFallbackPartialGroupFailure)
+		}
+		for _, grouping := range presentation.missingGroupings {
+			alreadyFailed := false
+			for _, failure := range crossRun.failed {
+				if failure.query.GroupBy == grouping {
+					alreadyFailed = true
+					break
+				}
+			}
+			if !alreadyFailed {
+				crossRun.failed = append(crossRun.failed, crossStatisticsFailure{query: CrossStatisticsQuery{GroupBy: grouping}})
+			}
+		}
+		presentationDecision := DeterministicCrossPresentationDecision(presentation)
+		if ShouldRequestCrossPresentation(presentation) {
+			if provider, ok := runner.Provider.(CrossPresentationProvider); ok {
+				allocationContext, cancel := context.WithTimeout(ctx, 15*time.Second)
+				var decisionErr error
+				if usageProvider, hasUsage := provider.(CrossPresentationUsageProvider); hasUsage {
+					var allocationInput, allocationOutput int
+					presentationDecision, allocationInput, allocationOutput, decisionErr = usageProvider.DecideCrossPresentationUsage(allocationContext, query, presentation)
+					inputTokens += allocationInput
+					outputTokens += allocationOutput
+				} else {
+					presentationDecision, decisionErr = provider.DecideCrossPresentation(allocationContext, query, presentation)
+				}
+				cancel()
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if decisionErr != nil || ValidateCrossPresentationDecision(presentationDecision, presentation) != nil {
+					presentationDecision = DeterministicCrossPresentationDecision(presentation)
+				}
+			}
+		}
+		crossPresentationRationale = presentationDecision.Rationale
+		plannedIntent, planErr = applicationPlan.trendIntentForPresentation(presentation, presentationDecision)
 		if planErr != nil {
-			return finishCrossWithoutDraft(planErr)
+			return finishCrossWithSafeFallback(planErr, CrossFallbackPartialGroupFailure)
 		}
 		groups = candidateGroups(plannedIntent, resolver)
 		if len(groups) == 0 {
-			return finishCrossWithoutDraft(contractError(ErrorUnavailableValue, "curves", "未找到可用于趋势图的正式值"))
+			return finishCrossWithSafeFallback(contractError(ErrorUnavailableValue, "curves", "未找到可用于趋势图的正式值"), CrossFallbackPartialGroupFailure)
 		}
 		applicationProvider, providerErr := newApplicationCrossIntentProvider(plannedIntent, groups)
 		if providerErr != nil {
-			return finishCrossWithoutDraft(providerErr)
+			return finishCrossWithSafeFallback(providerErr, CrossFallbackPartialGroupFailure)
 		}
 		toolProvider = applicationProvider
 		usesToolSession = true
@@ -581,14 +697,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	result.QueryShapeCorrectionStatus = queryShapeCorrectionStatus
 	if err != nil {
 		if crossRequired && ctx.Err() == nil {
-			if deliveryErr := emitCrossChartUnavailable(ctx, streamEmit); deliveryErr != nil {
-				return deliveryErr
-			}
-			if deliveryErr := runner.emitCrossResults(ctx, crossRun.records, tools.Snapshot, false, crossUnavailableReason(crossRun), streamEmit, crossUsage); deliveryErr != nil {
-				return deliveryErr
-			}
-			runner.persistAudit(ctx, query, result, nil, inputTokens, outputTokens, auditOperations, auditStarted, err)
-			return streamEmit(StreamEvent{Type: StreamEventDone, Status: StreamPartial})
+			return finishCrossWithSafeFallback(err, CrossFallbackPartialGroupFailure)
 		}
 		runner.persistAudit(ctx, query, result, nil, inputTokens, outputTokens, auditOperations, auditStarted, err)
 		return err
@@ -648,13 +757,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	summaryCompletionPartial, completionErr := completeMissingTrendSummaries(ctx, registry, groups, plannedIntent, &result.ToolResults, streamEmit)
 	if completionErr != nil {
 		if crossRequired && ctx.Err() == nil {
-			if err := emitCrossChartUnavailable(ctx, streamEmit); err != nil {
-				return err
-			}
-			if err := runner.emitCrossResults(ctx, crossRun.records, tools.Snapshot, false, crossUnavailableReason(crossRun), streamEmit, crossUsage); err != nil {
-				return err
-			}
-			return streamEmit(StreamEvent{Type: StreamEventDone, Status: StreamPartial})
+			return finishCrossWithSafeFallback(completionErr, CrossFallbackPartialGroupFailure)
 		}
 		runner.persistAudit(ctx, query, result, nil, inputTokens, outputTokens, auditOperations, auditStarted, completionErr)
 		return completionErr
@@ -670,8 +773,11 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	filterFailedSummaryCandidates(groups, result.ToolResults)
 
 	partialFailure := result.Partial
-	if crossRequired && len(crossRun.records) == 0 {
+	if crossRequired && (len(crossRun.records) == 0 || len(crossRun.failed) > 0) {
 		partialFailure = true
+		if !validCrossFallbackLimitation(crossDeliveryLimitation) {
+			crossDeliveryLimitation = CrossFallbackPartialGroupFailure
+		}
 	}
 	warnings := make([]string, 0)
 	if summaryCompletionPartial {
@@ -699,13 +805,16 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		warnings = append(warnings, "当前看板使用折线图，已保留岗位趋势曲线。")
 		partialFailure = true
 	}
-	globalTechnologyFallback := hasProjectTechnologyConstraint(query, plannedIntent, resolver)
+	globalTechnologyFallback := !crossRequired && hasProjectTechnologyConstraint(query, plannedIntent, resolver)
 	if globalTechnologyFallback {
 		warnings = append(warnings, "当前技术曲线为全局范围，暂未按项目过滤。")
 		partialFailure = true
 	}
 	statusStopped := result.Stopped
 	explanation := draftExplanation(plannedIntent)
+	if crossPresentationRationale != "" {
+		explanation = crossPresentationRationale
+	}
 	if globalTechnologyFallback {
 		explanation += "技术曲线为全局范围，暂未按项目过滤。"
 	}
@@ -717,13 +826,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 	})
 	if err != nil {
 		if crossRequired && ctx.Err() == nil {
-			if deliveryErr := emitCrossChartUnavailable(ctx, streamEmit); deliveryErr != nil {
-				return deliveryErr
-			}
-			if deliveryErr := runner.emitCrossResults(ctx, crossRun.records, tools.Snapshot, false, crossUnavailableReason(crossRun), streamEmit, crossUsage); deliveryErr != nil {
-				return deliveryErr
-			}
-			return streamEmit(StreamEvent{Type: StreamEventDone, Status: StreamPartial})
+			return finishCrossWithSafeFallback(err, CrossFallbackPartialGroupFailure)
 		}
 		return err
 	}
@@ -736,24 +839,12 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		if crossRequired {
 			if scopeErr := validateCrossDraftScope(*draft, crossRun, tools.Snapshot); scopeErr != nil {
 				_ = streamEmit(StreamEvent{Type: StreamEventOperation, Status: StreamFailed, Tool: string(ToolBatchValidateDraft), Error: safeErrorFrom(scopeErr)})
-				if err := emitCrossChartUnavailable(ctx, streamEmit); err != nil {
-					return err
-				}
-				if err := runner.emitCrossResults(ctx, crossRun.records, tools.Snapshot, false, crossUnavailableReason(crossRun), streamEmit, crossUsage); err != nil {
-					return err
-				}
-				return streamEmit(StreamEvent{Type: StreamEventDone, Status: StreamPartial})
+				return finishCrossWithSafeFallback(scopeErr, CrossFallbackPartialGroupFailure)
 			}
 		}
 		if err := emitValidatedDraft(ctx, registry, *draft, streamEmit); err != nil {
 			if crossRequired && ctx.Err() == nil {
-				if deliveryErr := emitCrossChartUnavailable(ctx, streamEmit); deliveryErr != nil {
-					return deliveryErr
-				}
-				if deliveryErr := runner.emitCrossResults(ctx, crossRun.records, tools.Snapshot, false, crossUnavailableReason(crossRun), streamEmit, crossUsage); deliveryErr != nil {
-					return deliveryErr
-				}
-				return streamEmit(StreamEvent{Type: StreamEventDone, Status: StreamPartial})
+				return finishCrossWithSafeFallback(err, CrossFallbackPartialGroupFailure)
 			}
 			return err
 		}

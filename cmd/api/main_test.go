@@ -12,7 +12,7 @@ import (
 const apiTrendRegistryJSON = `{
   "version":"v1",
   "profiles":[{"id":"trend-v1","version":"v1","provider":"qwen-compatible","model":"qwen-next","capabilities":{"strict_schema":true,"tool_calling":true,"streaming_text":true,"non_streaming_text":true,"usage_reporting":true},"limits":{"max_input_tokens":10000,"max_output_tokens":5000},"pricing":{"version":"2026-12","input_nano_rmb_per_token":700,"output_nano_rmb_per_token":1800}}],
-  "bindings":{"trend.classifier":"trend-v1","trend.query-route":"trend-v1","trend.cross-scope":"trend-v1","trend.planning":"trend-v1","trend.finalization":"trend-v1","trend.draft-explanation":"trend-v1","trend.cross-insight":"trend-v1","trend.assistant-reply":"trend-v1","jd-analysis":"trend-v1"}
+  "bindings":{"trend.classifier":"trend-v1","trend.query-route":"trend-v1","trend.cross-scope":"trend-v1","trend.cross-presentation":"trend-v1","trend.planning":"trend-v1","trend.finalization":"trend-v1","trend.draft-explanation":"trend-v1","trend.cross-insight":"trend-v1","trend.assistant-reply":"trend-v1","jd-analysis":"trend-v1"}
 }`
 
 func TestNewTrendIntentProviderValidatesRegistryBeforeAnyRequest(t *testing.T) {

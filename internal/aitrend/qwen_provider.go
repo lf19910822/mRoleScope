@@ -56,6 +56,19 @@ type CrossScopeUsageProvider interface {
 	DecideCrossScopeUsage(context.Context, string) (CrossScopeProposal, int, int, error)
 }
 
+// CrossPresentationProvider allocates chart capacity between server-verified
+// candidate sources. It cannot choose values, statistics, or query scope.
+type CrossPresentationProvider interface {
+	DecideCrossPresentation(context.Context, string, CrossPresentationPlan) (CrossPresentationDecision, error)
+}
+
+// CrossPresentationUsageProvider retains usage from the optional bounded
+// allocation turn without widening the normal intent-provider seam.
+type CrossPresentationUsageProvider interface {
+	CrossPresentationProvider
+	DecideCrossPresentationUsage(context.Context, string, CrossPresentationPlan) (CrossPresentationDecision, int, int, error)
+}
+
 // QwenIntentProvider is a fixed Qwen adapter for the trend intent contract.
 // Query-shape turns use a dedicated strict-schema-capable Qwen profile; all
 // other turns retain their established profiles. It does not expose a
@@ -188,14 +201,15 @@ func ValidateTrendModelRegistry(models *aimodel.Registry) error {
 		return fmt.Errorf("AI model registry is unavailable")
 	}
 	return models.RequireRoles(map[aimodel.Role][]aimodel.Requirement{
-		aimodel.RoleTrendClassifier:       {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
-		aimodel.RoleTrendQueryRoute:       {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
-		aimodel.RoleTrendCrossScope:       {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
-		aimodel.RoleTrendPlanning:         {aimodel.RequireToolCalling, aimodel.RequireNonStreamingText},
-		aimodel.RoleTrendFinalization:     {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
-		aimodel.RoleTrendDraftExplanation: {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
-		aimodel.RoleTrendCrossInsight:     {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
-		aimodel.RoleTrendAssistantReply:   {aimodel.RequireStreamingText},
+		aimodel.RoleTrendClassifier:        {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendQueryRoute:        {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendCrossScope:        {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendCrossPresentation: {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendPlanning:          {aimodel.RequireToolCalling, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendFinalization:      {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendDraftExplanation:  {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendCrossInsight:      {aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText},
+		aimodel.RoleTrendAssistantReply:    {aimodel.RequireStreamingText},
 	})
 }
 
@@ -206,6 +220,7 @@ func TrendModelRoles() []aimodel.Role {
 		aimodel.RoleTrendClassifier,
 		aimodel.RoleTrendQueryRoute,
 		aimodel.RoleTrendCrossScope,
+		aimodel.RoleTrendCrossPresentation,
 		aimodel.RoleTrendPlanning,
 		aimodel.RoleTrendFinalization,
 		aimodel.RoleTrendDraftExplanation,
@@ -368,6 +383,28 @@ var qwenCrossScopeSchemaV1 = json.RawMessage(`{
   }
 }`)
 
+var qwenCrossPresentationSchemaV1 = json.RawMessage(`{
+  "type":"object",
+  "properties":{
+    "contract_version":{"const":"ai-trend-cross-presentation-v1"},
+    "allocations":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/allocation"}},
+    "rationale":{"type":"string","minLength":1,"maxLength":120}
+  },
+  "required":["contract_version","allocations","rationale"],
+  "additionalProperties":false,
+  "$defs":{
+    "allocation":{
+      "type":"object",
+      "properties":{
+        "source_id":{"type":"string","minLength":1,"maxLength":64},
+        "count":{"type":"integer","minimum":0,"maximum":128}
+      },
+      "required":["source_id","count"],
+      "additionalProperties":false
+    }
+  }
+}`)
+
 type qwenTrendResponse struct {
 	Choices []struct {
 		Message struct {
@@ -438,6 +475,12 @@ group_by 是一个分组角色，只能有 dimension 和 user_term；它必须�
 不得输出统计指标、排序、数量、曲线策略、标识、SQL、正式值、时间范围、工具参数或任何未在 Schema 中的字段。`
 
 var crossScopePromptV1 = composeDimensionSemantics(crossScopePromptTemplateV1)
+
+const crossPresentationPromptV1 = `你是 mRoleScope 的趋势图展示分配器。
+你的唯一职责是在服务端已经验证的候选来源之间分配有限的曲线展示数量，只返回符合 ai-trend-cross-presentation-v1 的 JSON；不要回答用户、不要调用工具、不要生成具体曲线、不要解释推理过程。
+
+输入只会提供用户问题、图表容量以及来源 ID、来源类型、候选数量和是否为明确请求。只能在这些 source_id 上分配 count，并给出不超过 120 个字符的简短理由。
+不得输出任何具体值、标签、排名位置、统计数字、筛选条件、维度正式值、时间范围、SQL、工具参数或 Schema 外字段。所有 required 来源只要候选数量大于 0，就必须至少分配 1 条；总数不得超过容量。`
 
 const assistantReplyGuidanceExamples = `
 可优先使用以下简单示例：
@@ -670,6 +713,71 @@ func (provider *QwenIntentProvider) DecideCrossScopeUsage(ctx context.Context, q
 	return proposal, inputTokens, outputTokens, nil
 }
 
+// DecideCrossPresentation requests a bounded chart-capacity allocation after
+// the application has already verified every candidate source.
+func (provider *QwenIntentProvider) DecideCrossPresentation(ctx context.Context, query string, plan CrossPresentationPlan) (CrossPresentationDecision, error) {
+	decision, _, _, err := provider.DecideCrossPresentationUsage(ctx, query, plan)
+	return decision, err
+}
+
+func (provider *QwenIntentProvider) DecideCrossPresentationUsage(ctx context.Context, query string, plan CrossPresentationPlan) (CrossPresentationDecision, int, int, error) {
+	if provider == nil || provider.apiKey == "" || provider.httpClient == nil || strings.TrimSpace(query) == "" {
+		return CrossPresentationDecision{}, 0, 0, &ContractError{Code: ErrorConfigurationFailure, Message: "AI provider is not configured"}
+	}
+	if _, _, err := validateCrossPresentationPlan(plan); err != nil {
+		return CrossPresentationDecision{}, 0, 0, err
+	}
+	profile, maxTokens, profileErr := provider.profileFor(ctx, aimodel.RoleTrendCrossPresentation, 300, aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText)
+	if profileErr != nil {
+		return CrossPresentationDecision{}, 0, 0, profileErr
+	}
+	type source struct {
+		ID        string                 `json:"source_id"`
+		Kind      PresentationSourceKind `json:"kind"`
+		Available int                    `json:"available"`
+		Required  bool                   `json:"required"`
+	}
+	input := struct {
+		Query    string   `json:"query"`
+		Capacity int      `json:"capacity"`
+		Sources  []source `json:"sources"`
+	}{Query: strings.TrimSpace(query), Capacity: plan.Capacity}
+	if input.Capacity == 0 {
+		input.Capacity = MaxCurves
+	}
+	for _, item := range plan.Sources {
+		input.Sources = append(input.Sources, source{ID: item.ID, Kind: item.Kind, Available: item.Available, Required: item.Required})
+	}
+	encodedInput, err := json.Marshal(input)
+	if err != nil {
+		return CrossPresentationDecision{}, 0, 0, &ContractError{Code: ErrorProviderFailure, Message: "AI 请求未能生成"}
+	}
+	payload, err := provider.requestTrendTurn(ctx, "decide_cross_presentation", profile, qwenTrendRequest{
+		EnableThinking: false,
+		MaxTokens:      maxTokens,
+		Messages: []qwenTrendMessage{
+			{Role: "system", Content: crossPresentationPromptV1},
+			{Role: "user", Content: string(encodedInput)},
+		},
+		Model:          profile.Model,
+		ResponseFormat: qwenCrossPresentationResponseFormat(),
+		Temperature:    0,
+	})
+	if err != nil {
+		return CrossPresentationDecision{}, 0, 0, err
+	}
+	inputTokens, outputTokens := payload.Usage.PromptTokens, payload.Usage.CompletionTokens
+	content, contentErr := queryShapeResponseContent(payload, "cross_presentation", "展示分配")
+	if contentErr != nil {
+		return CrossPresentationDecision{}, inputTokens, outputTokens, contentErr
+	}
+	decision, err := DecodeCrossPresentationDecision([]byte(content), plan)
+	if err != nil {
+		return CrossPresentationDecision{}, inputTokens, outputTokens, err
+	}
+	return decision, inputTokens, outputTokens, nil
+}
+
 func qwenQueryRouteResponseFormat() *qwenTrendResponseFormat {
 	return &qwenTrendResponseFormat{
 		Type:       "json_schema",
@@ -681,6 +789,13 @@ func qwenCrossScopeResponseFormat() *qwenTrendResponseFormat {
 	return &qwenTrendResponseFormat{
 		Type:       "json_schema",
 		JSONSchema: &qwenTrendJSONSchema{Name: CrossScopeContractVersionV1, Strict: true, Schema: qwenCrossScopeSchemaV1},
+	}
+}
+
+func qwenCrossPresentationResponseFormat() *qwenTrendResponseFormat {
+	return &qwenTrendResponseFormat{
+		Type:       "json_schema",
+		JSONSchema: &qwenTrendJSONSchema{Name: CrossPresentationContractVersionV1, Strict: true, Schema: qwenCrossPresentationSchemaV1},
 	}
 }
 

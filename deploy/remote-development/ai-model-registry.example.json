@@ -28,6 +28,7 @@
     "trend.classifier": "current-v1",
     "trend.query-route": "current-v1",
     "trend.cross-scope": "current-v1",
+    "trend.cross-presentation": "current-v1",
     "trend.planning": "current-v1",
     "trend.finalization": "current-v1",
     "trend.draft-explanation": "current-v1",

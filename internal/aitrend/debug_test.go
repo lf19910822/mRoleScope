@@ -96,6 +96,45 @@ func TestDebugTraceRecorderBoundsQueryShapeProfileIdentity(t *testing.T) {
 	}
 }
 
+func TestDebugTraceRecorderSanitizesDeliverySummary(t *testing.T) {
+	var captured DebugTraceEvent
+	recorder, err := NewDebugTraceRecorder(func(event DebugTraceEvent) error {
+		captured = event
+		return nil
+	}, 1, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recorder.Record(DebugTraceEvent{
+		Type: DebugEventDelivery,
+		Delivery: &DebugDeliverySummary{
+			FinalStatus:             StreamPartial,
+			Limitation:              CrossFallbackUnsupportedUnion,
+			CrossStatisticsExecuted: true,
+			StatisticsGroupings:     []Dimension{DimensionTechnology, Dimension("prompt text or JD")},
+			DraftCurves: []DebugDraftCurveSummary{
+				{Dimension: DimensionJobFamily, Source: PresentationSourceDirect, Count: 1},
+				{Dimension: Dimension("raw model JSON"), Source: PresentationSourceKind("Authorization: Bearer secret"), Count: 99},
+			},
+		},
+		TraceID: "trace-identifier-must-not-enter-delivery",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if captured.Delivery == nil || len(captured.Delivery.StatisticsGroupings) != 1 || len(captured.Delivery.DraftCurves) != 1 {
+		t.Fatalf("delivery summary was not sanitized: %#v", captured.Delivery)
+	}
+	data, err := json.Marshal(captured.Delivery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"prompt", "JD", "model", "Authorization", "Bearer", "secret", "trace"} {
+		if strings.Contains(string(data), forbidden) {
+			t.Fatalf("delivery summary leaked %q: %s", forbidden, data)
+		}
+	}
+}
+
 func TestQwenProviderDebugRecordsSafeProfileSummaries(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Header.Get("Authorization") != "Bearer test-key" {
