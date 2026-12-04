@@ -45,6 +45,38 @@ func TestNewTrendIntentProviderValidatesRegistryBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+func TestNewTrendIntentProviderRejectsInvalidQueryShapeBindingsBeforeAnyRequest(t *testing.T) {
+	noRequestClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("provider request during startup validation")
+		return nil, nil
+	})}
+	for name, registry := range map[string]string{
+		"missing route binding": strings.Replace(apiTrendRegistryJSON, `,"trend.query-route":"trend-v1"`, "", 1),
+		"missing scope binding": strings.Replace(apiTrendRegistryJSON, `,"trend.cross-scope":"trend-v1"`, "", 1),
+		"route lacks strict schema": strings.Replace(
+			strings.Replace(apiTrendRegistryJSON,
+				`],"bindings"`,
+				`,{"id":"query-shape-bad","version":"v1","provider":"qwen-compatible","model":"qwen-next-bad","capabilities":{"strict_schema":false,"tool_calling":true,"streaming_text":true,"non_streaming_text":true,"usage_reporting":true},"limits":{"max_input_tokens":10000,"max_output_tokens":5000},"pricing":{"version":"2026-12","input_nano_rmb_per_token":700,"output_nano_rmb_per_token":1800}}],"bindings"`, 1),
+			`"trend.query-route":"trend-v1"`, `"trend.query-route":"query-shape-bad"`, 1),
+		"scope lacks strict schema": strings.Replace(
+			strings.Replace(apiTrendRegistryJSON,
+				`],"bindings"`,
+				`,{"id":"query-shape-bad","version":"v1","provider":"qwen-compatible","model":"qwen-next-bad","capabilities":{"strict_schema":false,"tool_calling":true,"streaming_text":true,"non_streaming_text":true,"usage_reporting":true},"limits":{"max_input_tokens":10000,"max_output_tokens":5000},"pricing":{"version":"2026-12","input_nano_rmb_per_token":700,"output_nano_rmb_per_token":1800}}],"bindings"`, 1),
+			`"trend.cross-scope":"trend-v1"`, `"trend.cross-scope":"query-shape-bad"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := config.Config{
+				TrendAIAPIKey:       "synthetic-key",
+				TrendAIWorkspaceID:  "llm-mrolescope",
+				AIModelRegistryJSON: registry,
+			}
+			if _, err := newTrendIntentProvider(cfg, noRequestClient); err == nil {
+				t.Fatal("invalid query-shape binding was accepted")
+			}
+		})
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {

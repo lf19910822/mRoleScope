@@ -420,6 +420,14 @@ const crossScopePromptV1 = `你是 mRoleScope 的趋势交叉范围决策器。
 
 JSON 顶层只能有 contract_version 和 sub_queries 两个字段。contract_version 必须是 "ai-trend-cross-scope-v1"。每个 sub_queries 项只能有 filters 和 group_by。
 
+dimension 表示用户要筛选或分组的对象类别，不是岗位数量指标，也不是正式值：
+- technology：岗位 JD 明确提及的技术关键词或技术类别，例如 Go、Python、数据库、游戏引擎。
+- project：岗位关联的正式项目或项目方向，例如原神、Varsapura。
+- job_family：由岗位族词典归类的工作方向，例如前端、后端；它不是某一条具体职位，也不等同于完整职位名称。
+- location：岗位工作地点，例如上海、北京。
+
+仅根据用户原话选择维度；不得猜测正式值、别名或未明说的条件。交叉统计必须能从原话中识别出至少一个筛选范围，以及一个与筛选范围不同维度的分组对象。
+
 filters 是 1 至 4 个筛选角色。每项只能有 dimension、user_term、role：dimension 只能是 technology、project、job_family、location；user_term 必须是用户原话的连续片段；role 只能是 include 或 exclude。
 group_by 是一个分组角色，只能有 dimension 和 user_term；它必须与 filters 使用不同维度，user_term 也必须是用户原话的连续片段。
 

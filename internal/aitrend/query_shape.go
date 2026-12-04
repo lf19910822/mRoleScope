@@ -3,7 +3,6 @@ package aitrend
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -139,9 +138,9 @@ func validateCrossScopeSubQuery(subQuery CrossScopeSubQuery, query string) error
 	return nil
 }
 
-// ApplyCrossScopeProposal grounds model-proposed semantic roles in a formal
-// snapshot, then synthesizes the old internal execution representation from
-// product rules. The proposal itself never carries execution policy.
+// ApplyCrossScopeProposal grounds model-proposed semantic roles directly in a
+// formal snapshot. The proposal contains no execution policy; the application
+// derives ranking and display behavior later from the verified user wording.
 func ApplyCrossScopeProposal(proposal CrossScopeProposal, query string, snapshot *ServingSnapshot) (crossScopeEvidence, error) {
 	if err := ValidateCrossScopeProposal(proposal, query); err != nil {
 		return crossScopeEvidence{}, err
@@ -151,40 +150,24 @@ func ApplyCrossScopeProposal(proposal CrossScopeProposal, query string, snapshot
 		return crossScopeEvidence{}, contractError(ErrorUnavailableValue, "scope", "正式筛选范围暂不可用")
 	}
 	usedClauses := make(map[int]struct{}, len(proposal.SubQueries))
-	decision := QueryShapeDecision{ContractVersion: QueryShapeContractVersionV1, SubQueries: make([]QueryShapeSubQuery, 0, len(proposal.SubQueries))}
-	for index, subQuery := range proposal.SubQueries {
+	for _, subQuery := range proposal.SubQueries {
 		candidate := QueryShapeSubQuery{Filters: subQuery.Filters}
 		clauseIndex, err := queryShapeClauseIndex(candidate, scope, usedClauses)
 		if err != nil {
 			return crossScopeEvidence{}, err
 		}
-		limit := queryShapeRankingLimit(scope.clauses[clauseIndex].text)
-		decision.SubQueries = append(decision.SubQueries, QueryShapeSubQuery{
-			ID:                fmt.Sprintf("cross-scope-%d", index+1),
-			Kind:              QueryShapeCross,
-			Filters:           subQuery.Filters,
-			GroupBy:           subQuery.GroupBy,
-			Statistic:         QueryShapeCurrentEffectiveJobs,
-			Order:             OrderDescending,
-			Limit:             limit,
-			IndependentCurves: true,
-		})
+		clause := &scope.clauses[clauseIndex]
+		if clause.groupBy != "" && clause.groupBy != subQuery.GroupBy.Dimension {
+			return crossScopeEvidence{}, contractError(ErrorInvalidCombination, "group_by", "查询形状与用户确认的分组范围不一致")
+		}
+		clause.groupBy = subQuery.GroupBy.Dimension
+		clause.statistics = crossClauseRequestsStatistics(*clause)
+		if !clause.statistics {
+			return crossScopeEvidence{}, contractError(ErrorInvalidCombination, "scope", "查询形状不能将纯展示请求变为统计")
+		}
 		usedClauses[clauseIndex] = struct{}{}
 	}
-	return applyQueryShapeDecision(decision, query, snapshot)
-}
-
-func queryShapeRankingLimit(clause string) int {
-	if strings.Contains(clause, "全部") || strings.Contains(clause, "所有") {
-		return 0
-	}
-	if limit, ok := crossRequestedRankingLimit(clause); ok {
-		return limit
-	}
-	if isExplicitSingleRankingQuery(clause) {
-		return 1
-	}
-	return DefaultRankingLimit
+	return scope, nil
 }
 
 // QueryShapeRoute is the bounded terminal route recorded in aggregate audit

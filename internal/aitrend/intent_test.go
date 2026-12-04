@@ -43,26 +43,50 @@ func TestIntentPromptDefinesGenericScopeAndRankingRules(t *testing.T) {
 	}
 }
 
-func TestIntentPromptMatchesApprovedPlanningDocument(t *testing.T) {
-	document, err := os.ReadFile("../../Docs/开发指导/AI评测/提示词库/AI趋势智能体提示词-v1.md")
-	if err != nil {
-		t.Fatalf("read prompt document: %v", err)
-	}
-	_, section, ok := strings.Cut(string(document), "## 二、趋势规划提示词")
+func approvedPromptBlock(t *testing.T, document, heading string) string {
+	t.Helper()
+	_, section, ok := strings.Cut(document, heading)
 	if !ok {
-		t.Fatal("planning section not found in prompt document")
+		t.Fatalf("prompt section %q not found", heading)
 	}
 	_, section, ok = strings.Cut(section, "```text\n")
 	if !ok {
-		t.Fatal("planning prompt block not found in prompt document")
+		t.Fatalf("prompt block for %q not found", heading)
 	}
-	planning, _, ok := strings.Cut(section, "\n```")
+	prompt, _, ok := strings.Cut(section, "\n```")
 	if !ok {
-		t.Fatal("planning prompt block is not closed")
+		t.Fatalf("prompt block for %q is not closed", heading)
 	}
+	return prompt
+}
+
+func TestPromptLibraryV2MatchesRuntimePrompts(t *testing.T) {
+	document, err := os.ReadFile("../../Docs/开发指导/AI评测/提示词库/AI趋势智能体提示词-v2.md")
+	if err != nil {
+		t.Fatalf("read prompt document: %v", err)
+	}
+	contents := string(document)
+	for _, test := range []struct {
+		heading string
+		want    string
+	}{
+		{"## 二、基础上下文", AgentContextV1()},
+		{"## 三、服务分类提示词", serviceModePromptV1},
+		{"## 四、查询路由提示词", queryRoutePromptV1},
+		{"## 五、交叉范围提示词", crossScopePromptV1},
+		{"## 七、草稿解释提示词", intentExplanationPrompt},
+		{"## 八、交叉统计事实选择提示词", crossInsightPromptV1},
+		{"### 9.1 基础提示词", assistantReplyPrompt},
+		{"### 9.2 `guidance` 单独模式的动态追加段", strings.TrimPrefix(assistantReplyGuidanceExamples, "\n")},
+	} {
+		if got := approvedPromptBlock(t, contents, test.heading); got != test.want {
+			t.Fatalf("runtime prompt differs from v2 document: %s", test.heading)
+		}
+	}
+	planning := approvedPromptBlock(t, contents, "## 六、规划与最终交付提示词")
 	want := AgentContextV1() + "\n\n" + planning
 	if got := IntentPromptV1(); got != want {
-		t.Fatal("runtime planning prompt differs from the approved document")
+		t.Fatal("runtime planning prompt differs from the v2 document")
 	}
 }
 
