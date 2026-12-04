@@ -84,6 +84,42 @@ func TestDimensionSemanticsMatchesStrictSchemaAndTrendDraftContract(t *testing.T
 	}
 }
 
+func TestCrossPresentationPromptMatchesReviewedLibraryAndStrictSchema(t *testing.T) {
+	document, err := os.ReadFile("../../Docs/开发指导/AI评测/提示词库/AI趋势智能体提示词-v2.md")
+	if err != nil {
+		t.Fatalf("read prompt document: %v", err)
+	}
+	for _, text := range []string{
+		"`trend.cross-presentation`",
+		"`ai-trend-cross-presentation-v1`",
+		"不能选择具体值或改变统计事实",
+		"不得输出任何具体值、标签、排名位置、统计数字",
+	} {
+		if !strings.Contains(string(document), text) {
+			t.Fatalf("reviewed prompt library is missing %q", text)
+		}
+	}
+	for _, text := range []string{
+		"只能在这些 source_id 上分配 count",
+		"不得输出任何具体值、标签、排名位置、统计数字",
+		"所有 required 来源",
+	} {
+		if !strings.Contains(crossPresentationPromptV1, text) {
+			t.Fatalf("runtime cross-presentation prompt is missing %q", text)
+		}
+	}
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	if err := json.Unmarshal(qwenCrossPresentationSchemaV1, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(schema.Required, []string{"contract_version", "allocations", "rationale"}) || schema.Properties["contract_version"] == nil || schema.Properties["allocations"] == nil || schema.Properties["rationale"] == nil {
+		t.Fatalf("cross presentation strict schema = %#v", schema)
+	}
+}
+
 func stringDimensions(dimensions []Dimension) []string {
 	values := make([]string, len(dimensions))
 	for index, dimension := range dimensions {

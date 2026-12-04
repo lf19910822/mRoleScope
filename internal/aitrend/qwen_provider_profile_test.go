@@ -19,7 +19,7 @@ const testTrendProfileRegistryJSON = `{
     {"id":"plus-v1","version":"v1","provider":"qwen-compatible","model":"qwen-plus","capabilities":{"strict_schema":true,"tool_calling":true,"streaming_text":true,"non_streaming_text":true,"usage_reporting":true},"limits":{"max_input_tokens":10000,"max_output_tokens":5000},"pricing":{"version":"v1","input_nano_rmb_per_token":800,"output_nano_rmb_per_token":2000}},
     {"id":"flash-v1","version":"v1","provider":"qwen-compatible","model":"qwen3.7-flash","capabilities":{"strict_schema":true,"tool_calling":true,"streaming_text":true,"non_streaming_text":true,"usage_reporting":true},"limits":{"max_input_tokens":10000,"max_output_tokens":5000},"pricing":{"version":"v1","input_nano_rmb_per_token":100,"output_nano_rmb_per_token":500}}
   ],
-  "bindings":{"trend.classifier":"plus-v1","trend.query-route":"plus-v1","trend.cross-scope":"plus-v1","trend.planning":"plus-v1","trend.finalization":"plus-v1","trend.draft-explanation":"plus-v1","trend.cross-insight":"plus-v1","trend.assistant-reply":"plus-v1","jd-analysis":"plus-v1"}
+  "bindings":{"trend.classifier":"plus-v1","trend.query-route":"plus-v1","trend.cross-scope":"plus-v1","trend.cross-presentation":"plus-v1","trend.planning":"plus-v1","trend.finalization":"plus-v1","trend.draft-explanation":"plus-v1","trend.cross-insight":"plus-v1","trend.assistant-reply":"plus-v1","jd-analysis":"plus-v1"}
 }`
 
 func testTrendProfileRegistry(t testing.TB) *aimodel.Registry {
@@ -44,6 +44,7 @@ func TestQwenIntentProviderResolvesEveryTrendRoleBinding(t *testing.T) {
 		{aimodel.RoleTrendClassifier, []aimodel.Requirement{aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText}},
 		{aimodel.RoleTrendQueryRoute, []aimodel.Requirement{aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText}},
 		{aimodel.RoleTrendCrossScope, []aimodel.Requirement{aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText}},
+		{aimodel.RoleTrendCrossPresentation, []aimodel.Requirement{aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText}},
 		{aimodel.RoleTrendPlanning, []aimodel.Requirement{aimodel.RequireToolCalling, aimodel.RequireNonStreamingText}},
 		{aimodel.RoleTrendFinalization, []aimodel.Requirement{aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText}},
 		{aimodel.RoleTrendDraftExplanation, []aimodel.Requirement{aimodel.RequireStrictSchema, aimodel.RequireNonStreamingText}},
@@ -84,6 +85,7 @@ func TestQwenIntentProviderSendsEachTrendTurnToItsRoleProfile(t *testing.T) {
 		aimodel.RoleTrendClassifier,
 		aimodel.RoleTrendQueryRoute,
 		aimodel.RoleTrendCrossScope,
+		aimodel.RoleTrendCrossPresentation,
 		aimodel.RoleTrendPlanning,
 		aimodel.RoleTrendFinalization,
 		aimodel.RoleTrendDraftExplanation,
@@ -118,7 +120,7 @@ func TestQwenIntentProviderSendsEachTrendTurnToItsRoleProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		gotModels = append(gotModels, body.Model)
-		if body.MaxTokens < 1 || body.MaxTokens > 107 {
+		if body.MaxTokens < 1 || body.MaxTokens > 108 {
 			t.Fatalf("request max_tokens=%d is outside resolved profile limits", body.MaxTokens)
 		}
 		if body.Stream {
@@ -137,6 +139,8 @@ func TestQwenIntentProviderSendsEachTrendTurnToItsRoleProfile(t *testing.T) {
 			writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-query-route-v1","route":"ordinary"}`}, 1, 1)
 		case body.ResponseFormat.JSONSchema.Name == CrossScopeContractVersionV1:
 			writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-cross-scope-v1","sub_queries":[{"filters":[{"dimension":"job_family","user_term":"后台","role":"include"}],"group_by":{"dimension":"technology","user_term":"技术"}}]}`}, 1, 1)
+		case body.ResponseFormat.JSONSchema.Name == CrossPresentationContractVersionV1:
+			writeQwenResponse(writer, map[string]any{"content": `{"contract_version":"ai-trend-cross-presentation-v1","allocations":[{"source_id":"source","count":1}],"rationale":"保留已确认趋势。"}`}, 1, 1)
 		case body.ResponseFormat.JSONSchema.Name == "ai-trend-explanation-v1":
 			writeQwenResponse(writer, map[string]any{"content": `{"explanation":"已按趋势选择。"}`}, 1, 1)
 		case body.ResponseFormat.JSONSchema.Name == "ai-current-cross-insights-v1":
@@ -157,6 +161,9 @@ func TestQwenIntentProviderSendsEachTrendTurnToItsRoleProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := provider.DecideCrossScope(context.Background(), query); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DecideCrossPresentation(context.Background(), query, CrossPresentationPlan{Sources: []PresentationSource{{ID: "source", Kind: PresentationSourceDirect, Available: 1, Required: true}}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := provider.PlanTrendTools(context.Background(), query, nil, nil); err != nil {

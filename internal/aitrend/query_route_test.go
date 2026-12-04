@@ -95,6 +95,63 @@ func TestApplyCrossScopeProposalSynthesizesApplicationExecutionPolicy(t *testing
 	}
 }
 
+func TestApplyCrossScopeProposalAllowsOneVerifiedScopeToRequestTwoGroupings(t *testing.T) {
+	query := "后端岗位主要用了哪些技术和哪些项目？"
+	proposal, err := DecodeCrossScopeProposal([]byte(`{
+		"contract_version":"ai-trend-cross-scope-v1",
+		"sub_queries":[
+			{"filters":[{"dimension":"job_family","user_term":"后端","role":"include"}],"group_by":{"dimension":"technology","user_term":"哪些技术"}},
+			{"filters":[{"dimension":"job_family","user_term":"后端","role":"include"}],"group_by":{"dimension":"project","user_term":"哪些项目"}}
+		]
+	}`), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := ApplyCrossScopeProposal(proposal, query, crossTestSnapshot())
+	if err != nil {
+		t.Fatalf("two verified groupings for one scope rejected: %v", err)
+	}
+	plan, err := buildApplicationCrossPlan(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.statistics.SubQueries) != 2 {
+		t.Fatalf("statistics queries = %#v", plan.statistics)
+	}
+	seen := map[Dimension]bool{}
+	for _, statistics := range plan.statistics.SubQueries {
+		seen[statistics.GroupBy] = true
+		if len(statistics.Conditions) != 1 || statistics.Conditions[0].Dimension != DimensionJobFamily || len(statistics.Conditions[0].Values) != 1 || statistics.Conditions[0].Values[0] != "backend" {
+			t.Fatalf("grouping did not inherit backend scope: %#v", statistics)
+		}
+	}
+	if !seen[DimensionTechnology] || !seen[DimensionProject] {
+		t.Fatalf("missing verified groupings: %#v", plan.statistics)
+	}
+}
+
+func TestApplyCrossScopeProposalRejectsDuplicateMissingOrChangedSharedScope(t *testing.T) {
+	query := "后端岗位主要用了哪些技术和哪些项目？"
+	valid := func(grouping string) string {
+		return `{"filters":[{"dimension":"job_family","user_term":"后端","role":"include"}],"group_by":{"dimension":"` + grouping + `","user_term":"哪些` + map[string]string{"technology": "技术", "project": "项目"}[grouping] + `"}}`
+	}
+	for name, raw := range map[string]string{
+		"duplicate grouping": `{"contract_version":"ai-trend-cross-scope-v1","sub_queries":[` + valid("technology") + `,` + valid("technology") + `]}`,
+		"missing grouping":   `{"contract_version":"ai-trend-cross-scope-v1","sub_queries":[` + valid("technology") + `]}`,
+		"changed scope":      `{"contract_version":"ai-trend-cross-scope-v1","sub_queries":[` + valid("technology") + `,{"filters":[{"dimension":"project","user_term":"哪些项目","role":"include"}],"group_by":{"dimension":"project","user_term":"哪些项目"}}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			proposal, err := DecodeCrossScopeProposal([]byte(raw), query)
+			if err == nil {
+				_, err = ApplyCrossScopeProposal(proposal, query, crossTestSnapshot())
+			}
+			if err == nil {
+				t.Fatalf("unsafe shared-scope proposal accepted: %s", raw)
+			}
+		})
+	}
+}
+
 func TestApplyCrossScopeProposalDerivesRankingPolicyFromVerifiedWording(t *testing.T) {
 	for _, testCase := range []struct {
 		name                  string

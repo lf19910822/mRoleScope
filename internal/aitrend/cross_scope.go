@@ -26,9 +26,13 @@ type crossScopeEvidence struct {
 }
 
 type crossScopeClause struct {
-	text       string
-	mentions   []crossScopeMention
-	groupBy    Dimension
+	text     string
+	mentions []crossScopeMention
+	groupBy  Dimension
+	// groupBys preserves every explicit grouping request that shares this
+	// formal filter scope. groupBy remains the first item for compatibility
+	// with older single-group consumers while they are migrated.
+	groupBys   []Dimension
 	uncertain  bool
 	statistics bool
 }
@@ -75,7 +79,7 @@ func requiresCrossStatistics(scope crossScopeEvidence) bool {
 			return true
 		}
 		for dimension, count := range positive {
-			if count > 1 || clause.groupBy != "" && clause.groupBy != dimension {
+			if count > 1 || clause.hasGroupingOtherThan(dimension) {
 				return true
 			}
 		}
@@ -101,18 +105,20 @@ func hasHighConfidenceCrossFallbackScope(scope crossScopeEvidence) bool {
 			continue
 		}
 		foundStatistics = true
-		if clause.uncertain || clause.groupBy == "" {
+		if clause.uncertain || len(clause.groupings()) == 0 {
 			return false
 		}
-		hasDifferentPositiveFilter := false
-		for _, mention := range clause.mentions {
-			if !mention.excluded && mention.dimension != clause.groupBy {
-				hasDifferentPositiveFilter = true
-				break
+		for _, grouping := range clause.groupings() {
+			hasDifferentPositiveFilter := false
+			for _, mention := range clause.mentions {
+				if !mention.excluded && mention.dimension != grouping {
+					hasDifferentPositiveFilter = true
+					break
+				}
 			}
-		}
-		if !hasDifferentPositiveFilter {
-			return false
+			if !hasDifferentPositiveFilter {
+				return false
+			}
 		}
 	}
 	return foundStatistics
@@ -129,7 +135,7 @@ func isProvenOrdinaryTrendScope(scope crossScopeEvidence) bool {
 			continue
 		}
 		foundStatistics = true
-		if clause.uncertain || clause.groupBy != "" {
+		if clause.uncertain || len(clause.groupings()) != 0 {
 			return false
 		}
 		positiveDimensions := make(map[Dimension]struct{})
@@ -209,7 +215,7 @@ func buildCrossScopeEvidence(query string, snapshot *ServingSnapshot, selections
 				clause.uncertain = true
 			}
 		}
-		clause.groupBy = crossRequestedGrouping(clause.text, clause.mentions)
+		clause.setGroupings(crossRequestedGroupings(clause.text, clause.mentions))
 		if strings.Contains(clause.text, "分别") || strings.Contains(clause.text, "各自") {
 			counts := make(map[Dimension]int)
 			for _, mention := range clause.mentions {
@@ -287,7 +293,7 @@ func inheritCrossScopeConditions(scope *crossScopeEvidence) {
 	}
 	for index := range scope.clauses {
 		clause := &scope.clauses[index]
-		if index == 0 || clause.groupBy == "" || clause.uncertain || crossHasPositiveMentions(clause.mentions) {
+		if index == 0 || len(clause.groupings()) == 0 || clause.uncertain || crossHasPositiveMentions(clause.mentions) {
 			continue
 		}
 		previous := scope.clauses[index-1]
@@ -320,7 +326,7 @@ func crossClauseRequestsStatistics(clause crossScopeClause) bool {
 	if crossPresentationOnlyClause(clause.text) {
 		return false
 	}
-	if clause.groupBy != "" {
+	if len(clause.groupings()) > 0 {
 		return true
 	}
 	if !crossHasPositiveMentions(clause.mentions) {
@@ -555,24 +561,108 @@ func crossOnlyConjunction(text string) bool {
 }
 
 func crossRequestedGrouping(text string, mentions []crossScopeMention) Dimension {
-	if (strings.Contains(text, "岗位族") || strings.Contains(text, "岗位类别")) && (strings.Contains(text, "哪些") || strings.Contains(text, "哪个") || strings.Contains(text, "排行") || strings.Contains(text, "排名") || strings.Contains(text, "分组") || strings.Contains(text, "按岗位族") || strings.Contains(text, "按主、副岗位族") || strings.Contains(text, "按主副岗位族") || strings.Contains(text, "分别是什么") || strings.Contains(text, "数量最多") || crossExplicitRankingCount.MatchString(text) || crossChineseRankingCount.MatchString(text)) {
-		return DimensionJobFamily
+	groupings := crossRequestedGroupings(text, mentions)
+	if len(groupings) == 0 {
+		return ""
 	}
-	if strings.Contains(text, "按项目") || strings.Contains(text, "哪些项目") || strings.Contains(text, "项目排名") {
-		return DimensionProject
+	return groupings[0]
+}
+
+// crossRequestedGroupings extracts every explicit grouping phrase in wording
+// order. A single filter scope may deliberately ask for more than one
+// ranking, such as "后端岗位主要用了哪些技术和哪些项目".
+func crossRequestedGroupings(text string, mentions []crossScopeMention) []Dimension {
+	type candidate struct {
+		dimension Dimension
+		position  int
 	}
-	if strings.Contains(text, "按地点") || strings.Contains(text, "哪些地点") || strings.Contains(text, "城市排名") {
-		return DimensionLocation
-	}
-	if strings.Contains(text, "按技术") || strings.Contains(text, "哪些技术") || strings.Contains(text, "技术排名") || strings.Contains(text, "技术对应") || strings.Contains(text, "主要用了哪些技术") || strings.Contains(text, "主要用哪些技术") || strings.Contains(text, "常用什么技术") {
-		return DimensionTechnology
-	}
-	for _, mention := range mentions {
-		if mention.category && !mention.excluded && (strings.Contains(text, "哪些") || strings.Contains(text, "排名")) && strings.Contains(text, "技术") {
-			return DimensionTechnology
+	candidates := make([]candidate, 0, 4)
+	add := func(dimension Dimension, phrases ...string) {
+		position := -1
+		for _, phrase := range phrases {
+			if index := strings.Index(text, phrase); index >= 0 && (position < 0 || index < position) {
+				position = index
+			}
+		}
+		if position >= 0 {
+			candidates = append(candidates, candidate{dimension: dimension, position: position})
 		}
 	}
-	return ""
+	if (strings.Contains(text, "岗位族") || strings.Contains(text, "岗位类别")) && (strings.Contains(text, "哪些") || strings.Contains(text, "哪个") || strings.Contains(text, "排行") || strings.Contains(text, "排名") || strings.Contains(text, "分组") || strings.Contains(text, "按岗位族") || strings.Contains(text, "按主、副岗位族") || strings.Contains(text, "按主副岗位族") || strings.Contains(text, "分别是什么") || strings.Contains(text, "数量最多") || crossExplicitRankingCount.MatchString(text) || crossChineseRankingCount.MatchString(text)) {
+		add(DimensionJobFamily, "按主、副岗位族", "按主副岗位族", "按岗位族", "哪些岗位族", "岗位族排名", "岗位类别", "岗位族")
+	}
+	add(DimensionProject, "按项目", "哪些项目", "项目排名")
+	add(DimensionLocation, "按地点", "哪些地点", "城市排名")
+	add(DimensionTechnology, "主要用了哪些技术", "主要用哪些技术", "常用什么技术", "按技术", "哪些技术", "技术排名", "技术对应")
+	if len(candidates) == 0 {
+		for _, mention := range mentions {
+			if mention.category && !mention.excluded && (strings.Contains(text, "哪些") || strings.Contains(text, "排名")) && strings.Contains(text, "技术") {
+				candidates = append(candidates, candidate{dimension: DimensionTechnology, position: mention.start})
+				break
+			}
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].position < candidates[j].position })
+	groupings := make([]Dimension, 0, len(candidates))
+	seen := make(map[Dimension]bool, len(candidates))
+	for _, candidate := range candidates {
+		if !seen[candidate.dimension] {
+			seen[candidate.dimension] = true
+			groupings = append(groupings, candidate.dimension)
+		}
+	}
+	return groupings
+}
+
+func (clause crossScopeClause) groupings() []Dimension {
+	if len(clause.groupBys) > 0 {
+		return append([]Dimension(nil), clause.groupBys...)
+	}
+	if clause.groupBy == "" {
+		return nil
+	}
+	return []Dimension{clause.groupBy}
+}
+
+func (clause *crossScopeClause) setGroupings(groupings []Dimension) {
+	if clause == nil {
+		return
+	}
+	seen := make(map[Dimension]bool, len(groupings))
+	clause.groupBys = clause.groupBys[:0]
+	for _, grouping := range groupings {
+		if !isCrossDimension(grouping) || seen[grouping] {
+			continue
+		}
+		seen[grouping] = true
+		clause.groupBys = append(clause.groupBys, grouping)
+	}
+	clause.groupBy = ""
+	if len(clause.groupBys) > 0 {
+		clause.groupBy = clause.groupBys[0]
+	}
+}
+
+func (clause *crossScopeClause) addGrouping(grouping Dimension) bool {
+	if clause == nil || !isCrossDimension(grouping) {
+		return false
+	}
+	for _, existing := range clause.groupings() {
+		if existing == grouping {
+			return false
+		}
+	}
+	clause.setGroupings(append(clause.groupings(), grouping))
+	return true
+}
+
+func (clause crossScopeClause) hasGroupingOtherThan(dimension Dimension) bool {
+	for _, grouping := range clause.groupings() {
+		if grouping != dimension {
+			return true
+		}
+	}
+	return false
 }
 
 // validateCrossScopePlan compares each sub-question with independently
@@ -619,7 +709,7 @@ func validateCrossScopePlan(plan CrossStatisticsPlan, scope crossScopeEvidence) 
 		if clause.uncertain {
 			return contractError(ErrorInvalidCombination, "scope", "用户范围含义或正式映射不明确")
 		}
-		if len(clause.mentions) == 0 && clause.groupBy == "" {
+		if len(clause.mentions) == 0 && len(clause.groupings()) == 0 {
 			return contractError(ErrorInvalidValue, "scope", "存在无法确认范围的子问题")
 		}
 		if len(assignments[index]) == 0 {
@@ -635,12 +725,6 @@ func validateCrossScopePlan(plan CrossStatisticsPlan, scope crossScopeEvidence) 
 				unresolved = append(unresolved, relations[relationIndex])
 			}
 		}
-		if len(unresolved) == 0 {
-			if len(assignments[index]) != 1 {
-				return contractError(ErrorInvalidCombination, "scope", "统计结果与子问题数量不一致")
-			}
-			continue
-		}
 		expected := 1
 		for _, relation := range unresolved {
 			count := len(relation.mentions)
@@ -652,20 +736,32 @@ func validateCrossScopePlan(plan CrossStatisticsPlan, scope crossScopeEvidence) 
 			}
 			expected *= count
 		}
-		seen := make(map[string]bool)
-		for _, query := range assignments[index] {
-			kinds := make([]string, 0, len(unresolved))
-			for _, relation := range unresolved {
-				kinds = append(kinds, crossRelationQueryKind(query, relation))
-			}
-			key := strings.Join(kinds, "\x00")
-			if seen[key] {
-				return contractError(ErrorInvalidCombination, "scope", "同维度统计口径重复")
-			}
-			seen[key] = true
+		groupings := clause.groupings()
+		if len(groupings) == 0 {
+			groupings = []Dimension{""}
 		}
-		if len(seen) != expected {
-			return contractError(ErrorMissingField, "scope", "同维度条件缺少分别、并集或交集口径")
+		for _, grouping := range groupings {
+			seen := make(map[string]bool)
+			for _, query := range assignments[index] {
+				if query.GroupBy != grouping {
+					continue
+				}
+				kinds := make([]string, 0, len(unresolved))
+				for _, relation := range unresolved {
+					kinds = append(kinds, crossRelationQueryKind(query, relation))
+				}
+				key := strings.Join(kinds, "\x00")
+				if seen[key] {
+					return contractError(ErrorInvalidCombination, "scope", "同维度统计口径重复")
+				}
+				seen[key] = true
+			}
+			if len(seen) != expected {
+				if expected == 1 {
+					return contractError(ErrorMissingField, "scope", "缺少用户请求的分组统计")
+				}
+				return contractError(ErrorMissingField, "scope", "同维度条件缺少分别、并集或交集口径")
+			}
 		}
 	}
 	return nil
@@ -840,7 +936,7 @@ func crossScopeRelations(clause crossScopeClause) ([]crossScopeRelation, error) 
 }
 
 func validateCrossScopeQuery(query CrossStatisticsQuery, clause crossScopeClause) error {
-	if clause.uncertain || query.GroupBy != clause.groupBy {
+	if clause.uncertain || !crossScopeHasGrouping(clause, query.GroupBy) {
 		return contractError(ErrorInvalidCombination, "scope", "分组维度或用户范围无法确认")
 	}
 	relations, err := crossScopeRelations(clause)
@@ -941,6 +1037,15 @@ func validateCrossScopeQuery(query CrossStatisticsQuery, clause crossScopeClause
 		return contractError(ErrorInvalidCombination, "time", "当前参考数据的时间口径不一致")
 	}
 	return nil
+}
+
+func crossScopeHasGrouping(clause crossScopeClause, grouping Dimension) bool {
+	for _, expected := range clause.groupings() {
+		if expected == grouping {
+			return true
+		}
+	}
+	return grouping == "" && len(clause.groupings()) == 0
 }
 
 func crossHistoricalQuestion(text string) bool {

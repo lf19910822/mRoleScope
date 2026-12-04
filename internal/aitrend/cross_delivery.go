@@ -23,6 +23,11 @@ func (runner *TrendRunner) emitCrossResults(ctx context.Context, records []cross
 		}
 		return emit(StreamEvent{Type: StreamEventAssistant, Status: StreamCompleted})
 	}
+	if unavailable != "" {
+		if err := emitCrossText(ctx, unavailable+"\n", emit); err != nil {
+			return err
+		}
+	}
 	var insights []crossInsight
 	if provider, ok := runner.Provider.(CrossInsightProvider); ok {
 		facts, err := crossModelPayload(records)
@@ -145,6 +150,21 @@ func (runner *TrendRunner) emitCrossResults(ctx context.Context, records []cross
 func crossUnavailableReason(session *crossStatisticsSession) string {
 	if session == nil {
 		return ""
+	}
+	if len(session.failed) > 0 {
+		labels := make([]string, 0, len(session.failed))
+		seen := make(map[Dimension]bool, len(session.failed))
+		for _, failure := range session.failed {
+			if failure.query.GroupBy == "" || seen[failure.query.GroupBy] {
+				continue
+			}
+			seen[failure.query.GroupBy] = true
+			labels = append(labels, crossDimensionLabel(failure.query.GroupBy))
+		}
+		if len(labels) == 0 {
+			return "部分已确认的交叉统计本次无法计算，以下仅展示可确认的独立结果。"
+		}
+		return strings.Join(labels, "、") + "分组本次无法计算，以下仅展示其余已确认结果。"
 	}
 	for _, clause := range session.scope.clauses {
 		relations, err := crossScopeRelations(clause)

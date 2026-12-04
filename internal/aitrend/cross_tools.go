@@ -14,6 +14,12 @@ type crossStatisticsRecord struct {
 	result jdserving.CrossStatisticsResult
 }
 
+// crossStatisticsFailure retains only an already-validated query shape and a
+// bounded delivery category. It never carries database errors or raw data.
+type crossStatisticsFailure struct {
+	query CrossStatisticsQuery
+}
+
 type crossRequiredContextKey struct{}
 
 func withCrossRequired(ctx context.Context, required bool) context.Context {
@@ -32,6 +38,7 @@ type crossStatisticsSession struct {
 	scope   crossScopeEvidence
 	plan    string
 	records []crossStatisticsRecord
+	failed  []crossStatisticsFailure
 }
 
 func newCrossStatisticsSession(query string, snapshot *ServingSnapshot) *crossStatisticsSession {
@@ -74,46 +81,94 @@ func (service ServingToolService) queryCrossStatistics(ctx context.Context, para
 		return nil, contractError(ErrorInvalidCombination, "statistics", "已确认的统计范围不能在同一次请求中更换")
 	}
 	if service.CrossRun.plan == "" {
-		queries := make([]jdserving.CrossStatisticsQuery, 0, len(plan.SubQueries))
-		for _, query := range plan.SubQueries {
-			conditions, categories, err := crossServingConditions(query.Conditions, service.Snapshot)
-			if err != nil {
-				return nil, err
-			}
-			exclusions, excludedCategories, err := crossServingConditions(query.Exclusions, service.Snapshot)
-			if err != nil {
-				return nil, err
-			}
-			for category, values := range excludedCategories {
-				categories[category] = values
-			}
-			queries = append(queries, jdserving.CrossStatisticsQuery{
-				Conditions: conditions, Exclusions: exclusions, GroupBy: jdserving.TrendDimension(query.GroupBy),
-				PrimaryFamilyOnly: query.IncludeSecondary != nil && !*query.IncludeSecondary,
-				CategorySnapshot:  categories,
-			})
-		}
-		results, err := service.Cross.ReadCrossStatisticsBatch(ctx, queries)
+		queries, err := service.crossServingQueries(plan)
 		if err != nil {
-			if errors.Is(err, jdserving.ErrInvalidCrossStatisticsQuery) {
-				return nil, contractError(ErrorUnavailableValue, "scope", "正式统计范围已变化或无法确认")
+			return nil, err
+		}
+		results, batchErr := service.Cross.ReadCrossStatisticsBatch(ctx, queries)
+		if batchErr == nil && len(results) == len(plan.SubQueries) {
+			records := make([]crossStatisticsRecord, 0, len(results))
+			for index, result := range results {
+				if err := service.validateCrossResult(plan.SubQueries[index], result); err != nil {
+					batchErr = err
+					break
+				}
+				records = append(records, crossStatisticsRecord{query: plan.SubQueries[index], result: result})
 			}
-			return nil, contractError(ErrorBackendFailure, "statistics", "当前交叉统计暂时无法计算")
-		}
-		if len(results) != len(plan.SubQueries) {
-			return nil, contractError(ErrorBackendFailure, "statistics", "当前交叉统计结果不完整")
-		}
-		records := make([]crossStatisticsRecord, 0, len(results))
-		for index, result := range results {
-			if err := service.validateCrossResult(plan.SubQueries[index], result); err != nil {
-				return nil, err
+			if batchErr == nil {
+				service.CrossRun.records = records
+				service.CrossRun.plan = string(canonical)
 			}
-			records = append(records, crossStatisticsRecord{query: plan.SubQueries[index], result: result})
 		}
-		service.CrossRun.records = records
-		service.CrossRun.plan = string(canonical)
+		if service.CrossRun.plan == "" {
+			if len(plan.SubQueries) < 2 {
+				return nil, crossStatisticsReadError(batchErr)
+			}
+			records, failed := service.readCrossStatisticsPartially(ctx, plan, queries)
+			if len(records) == 0 {
+				return nil, crossStatisticsReadError(batchErr)
+			}
+			service.CrossRun.records = records
+			service.CrossRun.failed = failed
+			service.CrossRun.plan = string(canonical)
+		}
 	}
 	return crossModelPayload(service.CrossRun.records)
+}
+
+func (service ServingToolService) crossServingQueries(plan CrossStatisticsPlan) ([]jdserving.CrossStatisticsQuery, error) {
+	queries := make([]jdserving.CrossStatisticsQuery, 0, len(plan.SubQueries))
+	for _, query := range plan.SubQueries {
+		conditions, categories, err := crossServingConditions(query.Conditions, service.Snapshot)
+		if err != nil {
+			return nil, err
+		}
+		exclusions, excludedCategories, err := crossServingConditions(query.Exclusions, service.Snapshot)
+		if err != nil {
+			return nil, err
+		}
+		for category, values := range excludedCategories {
+			categories[category] = values
+		}
+		queries = append(queries, jdserving.CrossStatisticsQuery{
+			Conditions: conditions, Exclusions: exclusions, GroupBy: jdserving.TrendDimension(query.GroupBy),
+			PrimaryFamilyOnly: query.IncludeSecondary != nil && !*query.IncludeSecondary,
+			CategorySnapshot:  categories,
+		})
+	}
+	return queries, nil
+}
+
+// readCrossStatisticsPartially is entered only after the atomic batch cannot
+// be delivered. Retrying each already-validated query can preserve a valid
+// sibling grouping while marking the failed grouping as limited; it never
+// compares the retried results as if they came from one complete batch.
+func (service ServingToolService) readCrossStatisticsPartially(ctx context.Context, plan CrossStatisticsPlan, queries []jdserving.CrossStatisticsQuery) ([]crossStatisticsRecord, []crossStatisticsFailure) {
+	records := make([]crossStatisticsRecord, 0, len(plan.SubQueries))
+	failed := make([]crossStatisticsFailure, 0, len(plan.SubQueries))
+	for index, query := range queries {
+		results, err := service.Cross.ReadCrossStatisticsBatch(ctx, []jdserving.CrossStatisticsQuery{query})
+		if err != nil || len(results) != 1 || service.validateCrossResult(plan.SubQueries[index], firstCrossResult(results)) != nil {
+			failed = append(failed, crossStatisticsFailure{query: plan.SubQueries[index]})
+			continue
+		}
+		records = append(records, crossStatisticsRecord{query: plan.SubQueries[index], result: results[0]})
+	}
+	return records, failed
+}
+
+func firstCrossResult(results []jdserving.CrossStatisticsResult) jdserving.CrossStatisticsResult {
+	if len(results) == 0 {
+		return jdserving.CrossStatisticsResult{Total: -1}
+	}
+	return results[0]
+}
+
+func crossStatisticsReadError(err error) error {
+	if errors.Is(err, jdserving.ErrInvalidCrossStatisticsQuery) {
+		return contractError(ErrorUnavailableValue, "scope", "正式统计范围已变化或无法确认")
+	}
+	return contractError(ErrorBackendFailure, "statistics", "当前交叉统计暂时无法计算")
 }
 
 func (service ServingToolService) validateCrossResult(query CrossStatisticsQuery, result jdserving.CrossStatisticsResult) error {

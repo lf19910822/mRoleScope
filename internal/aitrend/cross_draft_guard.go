@@ -57,7 +57,7 @@ func validateTrendCategoryScope(intent Intent, groups []CandidateGroup, session 
 			target[value.Value] = true
 		}
 	}
-	if len(positive) > 0 && clause.groupBy == DimensionTechnology {
+	if len(positive) > 0 && crossScopeHasGrouping(clause, DimensionTechnology) {
 		for _, query := range intent.SubQueries {
 			if query.Dimension != DimensionTechnology {
 				return contractError(ErrorInvalidCombination, "scope", "技术类别问题不能改为其他维度排名")
@@ -69,7 +69,7 @@ func validateTrendCategoryScope(intent Intent, groups []CandidateGroup, session 
 			if candidate.Dimension != DimensionTechnology {
 				continue
 			}
-			if negative[candidate.Value] || len(positive) > 0 && clause.groupBy == DimensionTechnology && !positive[candidate.Value] {
+			if negative[candidate.Value] || len(positive) > 0 && crossScopeHasGrouping(clause, DimensionTechnology) && !positive[candidate.Value] {
 				return contractError(ErrorInvalidCombination, "scope", "趋势候选超出用户确认的类别范围")
 			}
 		}

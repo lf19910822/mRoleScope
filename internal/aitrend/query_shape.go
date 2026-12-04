@@ -149,23 +149,38 @@ func ApplyCrossScopeProposal(proposal CrossScopeProposal, query string, snapshot
 	if snapshot == nil || len(scope.clauses) == 0 {
 		return crossScopeEvidence{}, contractError(ErrorUnavailableValue, "scope", "正式筛选范围暂不可用")
 	}
-	usedClauses := make(map[int]struct{}, len(proposal.SubQueries))
+	proposedGroupings := make(map[int]map[Dimension]struct{}, len(proposal.SubQueries))
 	for _, subQuery := range proposal.SubQueries {
 		candidate := QueryShapeSubQuery{Filters: subQuery.Filters}
-		clauseIndex, err := queryShapeClauseIndex(candidate, scope, usedClauses)
+		clauseIndex, err := queryShapeClauseIndex(candidate, scope, nil)
 		if err != nil {
 			return crossScopeEvidence{}, err
 		}
 		clause := &scope.clauses[clauseIndex]
-		if clause.groupBy != "" && clause.groupBy != subQuery.GroupBy.Dimension {
+		if len(clause.groupings()) > 0 && !crossScopeHasGrouping(*clause, subQuery.GroupBy.Dimension) {
 			return crossScopeEvidence{}, contractError(ErrorInvalidCombination, "group_by", "查询形状与用户确认的分组范围不一致")
 		}
-		clause.groupBy = subQuery.GroupBy.Dimension
+		if proposedGroupings[clauseIndex] == nil {
+			proposedGroupings[clauseIndex] = make(map[Dimension]struct{})
+		}
+		if _, duplicate := proposedGroupings[clauseIndex][subQuery.GroupBy.Dimension]; duplicate {
+			return crossScopeEvidence{}, contractError(ErrorInvalidCombination, "group_by", "查询形状重复请求同一分组")
+		}
+		proposedGroupings[clauseIndex][subQuery.GroupBy.Dimension] = struct{}{}
+		if len(clause.groupings()) == 0 {
+			clause.addGrouping(subQuery.GroupBy.Dimension)
+		}
 		clause.statistics = crossClauseRequestsStatistics(*clause)
 		if !clause.statistics {
 			return crossScopeEvidence{}, contractError(ErrorInvalidCombination, "scope", "查询形状不能将纯展示请求变为统计")
 		}
-		usedClauses[clauseIndex] = struct{}{}
+	}
+	for clauseIndex, received := range proposedGroupings {
+		for _, expected := range scope.clauses[clauseIndex].groupings() {
+			if _, ok := received[expected]; !ok {
+				return crossScopeEvidence{}, contractError(ErrorMissingField, "group_by", "查询形状遗漏了用户请求的分组")
+			}
+		}
 	}
 	return scope, nil
 }
@@ -471,7 +486,7 @@ func queryShapeCorrectionForScope(scope crossScopeEvidence) (*QueryShapeCorrecti
 		evidence = append(evidence, QueryShapeEvidence{UserTerm: term, Dimension: dimension, Role: role})
 	}
 	for _, clause := range scope.clauses {
-		if !clause.statistics || clause.uncertain || clause.groupBy == "" {
+		if !clause.statistics || clause.uncertain || len(clause.groupings()) == 0 {
 			continue
 		}
 		for _, mention := range clause.mentions {
@@ -480,11 +495,13 @@ func queryShapeCorrectionForScope(scope crossScopeEvidence) (*QueryShapeCorrecti
 			}
 			add(clause.text[mention.start:mention.end], mention.dimension, QueryShapeEvidenceFilter)
 		}
-		groupTerm := queryShapeGroupingFragment(clause.text, clause.groupBy)
-		if groupTerm == "" {
-			return nil, false
+		for _, grouping := range clause.groupings() {
+			groupTerm := queryShapeGroupingFragment(clause.text, grouping)
+			if groupTerm == "" {
+				return nil, false
+			}
+			add(groupTerm, grouping, QueryShapeEvidenceGroup)
 		}
-		add(groupTerm, clause.groupBy, QueryShapeEvidenceGroup)
 	}
 	if len(evidence) < 2 || len(evidence) > maxQueryShapeFilters+1 {
 		return nil, false
@@ -534,13 +551,15 @@ func applyQueryShapeDecision(decision QueryShapeDecision, query string, snapshot
 			return crossScopeEvidence{}, err
 		}
 		clause := &scope.clauses[clauseIndex]
-		if clause.groupBy != "" && clause.groupBy != subQuery.GroupBy.Dimension {
+		if len(clause.groupings()) > 0 && !crossScopeHasGrouping(*clause, subQuery.GroupBy.Dimension) {
 			return crossScopeEvidence{}, contractError(ErrorInvalidCombination, "group_by", "查询形状与用户确认的分组范围不一致")
 		}
 		if err := validateQueryShapeRanking(subQuery, clause.text); err != nil {
 			return crossScopeEvidence{}, err
 		}
-		clause.groupBy = subQuery.GroupBy.Dimension
+		if len(clause.groupings()) == 0 {
+			clause.addGrouping(subQuery.GroupBy.Dimension)
+		}
 		clause.statistics = crossClauseRequestsStatistics(*clause)
 		if !clause.statistics {
 			return crossScopeEvidence{}, contractError(ErrorInvalidCombination, "scope", "查询形状不能将纯展示请求变为统计")

@@ -13,6 +13,7 @@ v2 的变化不在于更换某个模型，而在于如实记录当前的多阶�
 | `trend.classifier` | 将请求分类为 `trend`、`guidance` 或两者 | strict Schema | strict schema、非流式文本 |
 | `trend.query-route` | 在普通趋势和交叉统计之间路由 | strict Schema | strict schema、非流式文本 |
 | `trend.cross-scope` | 仅提出交叉统计的筛选角色和分组角色 | strict Schema | strict schema、非流式文本 |
+| `trend.cross-presentation` | 在已验证的候选来源之间分配有限曲线展示数量 | strict Schema | strict schema、非流式文本 |
 | `trend.planning` | 调用下一批安全工具 | 工具调用 | tool calling、非流式文本 |
 | `trend.finalization` | 在证据收集完成后交付最终 Agent JSON | strict Schema | strict schema、非流式文本 |
 | `trend.draft-explanation` | 为已验证的 Draft 生成简短说明 | strict Schema | strict schema、非流式文本 |
@@ -38,6 +39,7 @@ v2 的变化不在于更换某个模型，而在于如实记录当前的多阶�
   │         │
   │         ├─ 工具规划 → 安全工具与确定性校验 → 最终交付
   │         ├─ 校验并构建 Draft；交叉统计时由服务端生成数量、排名与图表候选
+  │         │    └─ 候选总数超过图表容量时 → 展示分配（只分配来源数量）
   │         ├─ 草稿解释 / 交叉事实选择（可选）
   │         └─ 流式用户回复
   │
@@ -157,7 +159,26 @@ group_by 是一个分组角色，只能有 dimension 和 user_term；它必须�
 
 交叉范围提案会被服务端用同一份正式筛选快照接地、校验和转换。提案不通过时，模型不能把它降级为全局趋势或自行修改条件。
 
-## 六、规划与最终交付提示词
+## 六、展示分配提示词
+
+**角色：** `trend.cross-presentation`
+**Schema：** `ai-trend-cross-presentation-v1`
+**调用前提：** 服务端已完成交叉统计，存在多个候选来源，且候选总数超过最多 8 条曲线的容量。
+**输出：** 顶层只包含 `contract_version`、`allocations` 与 `rationale`；`allocations` 中每项只能包含 `source_id` 和 `count`。
+
+此回合只解决“有限的 8 个图表位置如何在已验证来源之间分配”，不能选择具体值或改变统计事实。服务端给它的每个来源仅包含稳定 `source_id`、来源类型、可用候选数量及其是否为用户明确请求；具体正式值、候选标签、排名位置、统计数值、筛选条件与时间范围都不提供给模型。模型输出经服务端校验后，曲线仍按照服务端已验证的顺序取值。
+
+```text
+你是 mRoleScope 的趋势图展示分配器。
+你的唯一职责是在服务端已经验证的候选来源之间分配有限的曲线展示数量，只返回符合 ai-trend-cross-presentation-v1 的 JSON；不要回答用户、不要调用工具、不要生成具体曲线、不要解释推理过程。
+
+输入只会提供用户问题、图表容量以及来源 ID、来源类型、候选数量和是否为明确请求。只能在这些 source_id 上分配 count，并给出不超过 120 个字符的简短理由。
+不得输出任何具体值、标签、排名位置、统计数字、筛选条件、维度正式值、时间范围、SQL、工具参数或 Schema 外字段。所有 required 来源只要候选数量大于 0，就必须至少分配 1 条；总数不得超过容量。
+```
+
+该回合的输出无效、超时或不可用时，服务端不会重试或暴露内部错误：它会先保留直接条件，再为每个明确请求且有候选的分组保留一条，最后按用户原话中的分组顺序轮转分配余量，并使用中性的容量说明。
+
+## 七、规划与最终交付提示词
 
 **角色：** `trend.planning`、`trend.finalization`
 **固定系统消息：** 本节提示词前会附加第二节的基础上下文。
@@ -208,7 +229,7 @@ sub_query_id 只用于 rank_trend_values 工具调用；最终 Intent 的每个�
 在返回最终 Agent 响应前，若趋势候选范围需要类别或正式值，应先完成必要的工具调用并用趋势摘要支持排名；纯 guidance 可以直接返回外层响应。最终必须直接返回符合 ai-trend-agent-v1 Schema 的 JSON，不返回解释文字或模型思维过程。
 ```
 
-## 七、草稿解释提示词
+## 八、草稿解释提示词
 
 **角色：** `trend.draft-explanation`
 **Schema：** `ai-trend-explanation-v1`，只返回 `explanation`。
@@ -220,7 +241,7 @@ sub_query_id 只用于 rank_trend_values 工具调用；最终 Intent 的每个�
 不得编造数据，不得输出 SQL、原始文本、内部键或思维链。只返回包含 explanation 字段的 JSON。
 ```
 
-## 八、交叉统计事实选择提示词
+## 九、交叉统计事实选择提示词
 
 **角色：** `trend.cross-insight`
 **Schema：** `ai-current-cross-insights-v1`，只允许选择事实引用，最终文字和数值由服务端根据已验证记录渲染。
@@ -230,13 +251,13 @@ sub_query_id 只用于 rank_trend_values 工具调用；最终 Intent 的每个�
 根据已验证的当前岗位聚合数据选择需要解释的事实。只能返回结构化引用：top_group 只引用一个有分组结果的子问题，且不得填写 other_sub_query_id；compare_counts 必须引用两个不同子问题。不要将结果与自身比较。不要输出数字、排名文字、自由文本或超出数据的推断。没有有效引用时返回空 insights。
 ```
 
-## 九、流式用户回复提示词
+## 十、流式用户回复提示词
 
 **角色：** `trend.assistant-reply`
 **输入：** 用户问题、`response_modes`、安全 Draft 摘要及服务端限制说明。
 **输出：** 流式普通文本；不使用工具，不输出 JSON 或 Markdown 代码块。
 
-### 9.1 基础提示词
+### 10.1 基础提示词
 
 ```text
 你是 mRoleScope 趋势看板助手。请用通俗的简体中文回答用户本次问题。
@@ -247,7 +268,7 @@ sub_query_id 只用于 rank_trend_values 工具调用；最终 Intent 的每个�
 只输出普通文本，不要输出 JSON、Markdown 代码块或字段名。
 ```
 
-### 9.2 `guidance` 单独模式的动态追加段
+### 10.2 `guidance` 单独模式的动态追加段
 
 仅当 `response_modes` 恰好为 `["guidance"]` 时，服务端会在基础提示词后追加下段；`trend` 或 `["trend","guidance"]` 均不会收到它。
 
@@ -259,7 +280,7 @@ sub_query_id 只用于 rank_trend_values 工具调用；最终 Intent 的每个�
 示例只作为用户下一次提问的参考，不要自动执行示例，也不要根据示例生成 Draft。
 ```
 
-## 十、不可由提示词改变的程序约束
+## 十一、不可由提示词改变的程序约束
 
 - `trend.classifier` 的分类结果由服务端归一化；服务端是 `response_modes` 的最终所有者。
 - 查询路由最多进行一次携带证据的重判。重判失败、超时、仍为普通路由或交叉范围提案无效，都不会阻断已经由正式快照证明的交叉统计流程。
@@ -267,10 +288,11 @@ sub_query_id 只用于 rank_trend_values 工具调用；最终 Intent 的每个�
 - `ai-trend-agent-v1` 基础 Schema 允许纯 `guidance` 不提供 `trend_intent`；当首轮服务分类含 `trend` 时，服务端派生 Schema，令 `trend_intent` 非空且必填。
 - 只允许 `technology`、`project`、`job_family`、`location` 四个图表维度；最多 8 条独立曲线。`include_secondary` 仅适用于 `job_family`。
 - 当前交叉统计只在当前有效岗位范围内运行；不支持历史交叉数量和跨维度并集。模型不能调用或构造交叉统计工具参数。
+- 展示分配只在多个已验证候选来源竞争最多 8 条曲线时调用；它只能分配来源数量，不能指定具体曲线值、变更统计结论或扩大用户范围。无效分配一律回退到确定性安全分配。
 - Draft 在服务端验证后才可展示，用户必须显式应用；AI 不会自动修改看板。
 - 用户回复在流结束后仍须接受中文和长度质量检查；交叉统计的数字和排名必须来自服务端事实，不由模型自由生成。
 
-## 十一、维护与同步规则
+## 十二、维护与同步规则
 
 1. 修改任何固定提示词前，先确认它所属的运行时角色、Schema、工具可用性与模型能力要求；不要用一个回合的 Prompt 承担另一个回合的职责。
 2. 修改固定文本后，必须同步实现中的对应常量或嵌入资源，并更新测试。规划 Prompt 当前由 `internal/aitrend/assets/intent_planning_prompt_v1.txt` 提供；基础上下文位于 `internal/aitrend/intent.go`；其余固定 Prompt 位于 `internal/aitrend/qwen_provider.go` 和 `internal/aitrend/cross_insight.go`。

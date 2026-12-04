@@ -79,16 +79,17 @@ func TestPromptLibraryV2MatchesRuntimePrompts(t *testing.T) {
 		{"## 三、服务分类提示词", serviceModePromptV1},
 		{"## 四、查询路由提示词", queryRoutePromptV1},
 		{"## 五、交叉范围提示词", crossScopePromptV1},
-		{"## 七、草稿解释提示词", intentExplanationPrompt},
-		{"## 八、交叉统计事实选择提示词", crossInsightPromptV1},
-		{"### 9.1 基础提示词", assistantReplyPrompt},
-		{"### 9.2 `guidance` 单独模式的动态追加段", strings.TrimPrefix(assistantReplyGuidanceExamples, "\n")},
+		{"## 六、展示分配提示词", crossPresentationPromptV1},
+		{"## 八、草稿解释提示词", intentExplanationPrompt},
+		{"## 九、交叉统计事实选择提示词", crossInsightPromptV1},
+		{"### 10.1 基础提示词", assistantReplyPrompt},
+		{"### 10.2 `guidance` 单独模式的动态追加段", strings.TrimPrefix(assistantReplyGuidanceExamples, "\n")},
 	} {
 		if got := approvedPromptBlock(t, contents, test.heading); got != test.want {
 			t.Fatalf("runtime prompt differs from v2 document: %s", test.heading)
 		}
 	}
-	planning := approvedPromptBlock(t, contents, "## 六、规划与最终交付提示词")
+	planning := approvedPromptBlock(t, contents, "## 七、规划与最终交付提示词")
 	want := AgentContextV1() + "\n\n" + planning
 	if got := IntentPromptV1(); got != want {
 		t.Fatal("runtime planning prompt differs from the v2 document")

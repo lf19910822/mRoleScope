@@ -11,7 +11,7 @@ import (
 
 type crossRunnerOptions struct {
 	options jdserving.FilterOptionsResponse
-	reader  *fakeCrossBatchReader
+	reader  jdserving.CrossStatisticsBatchReader
 }
 
 func (options crossRunnerOptions) ListFilterOptions(context.Context) (jdserving.FilterOptionsResponse, error) {
@@ -20,6 +20,21 @@ func (options crossRunnerOptions) ListFilterOptions(context.Context) (jdserving.
 
 func (options crossRunnerOptions) ReadCrossStatisticsBatch(ctx context.Context, queries []jdserving.CrossStatisticsQuery) ([]jdserving.CrossStatisticsResult, error) {
 	return options.reader.ReadCrossStatisticsBatch(ctx, queries)
+}
+
+type partialCrossBatchReader struct {
+	queries [][]jdserving.CrossStatisticsQuery
+}
+
+func (reader *partialCrossBatchReader) ReadCrossStatisticsBatch(_ context.Context, queries []jdserving.CrossStatisticsQuery) ([]jdserving.CrossStatisticsResult, error) {
+	reader.queries = append(reader.queries, append([]jdserving.CrossStatisticsQuery(nil), queries...))
+	if len(queries) > 1 {
+		return nil, errors.New("synthetic mixed-group failure")
+	}
+	if len(queries) == 1 && queries[0].GroupBy == jdserving.TrendDimension(DimensionTechnology) {
+		return []jdserving.CrossStatisticsResult{{Total: 9, Groups: []jdserving.CrossStatisticsGroup{{Value: "go", Label: "Go", Count: 5}}}}, nil
+	}
+	return nil, errors.New("synthetic project failure")
 }
 
 type crossRunnerSummary struct{}
@@ -46,6 +61,18 @@ func (provider *crossRunnerMustNotPlanProvider) PlanTrendTools(context.Context, 
 func (provider *crossRunnerMustNotPlanProvider) FinalizeAgent(context.Context, string, *ContractError, []ToolConversation) (FinalAgentTurn, error) {
 	provider.calls++
 	return FinalAgentTurn{}, errors.New("cross request must not ask the model to finalize")
+}
+
+type crossPresentationRunnerProvider struct {
+	crossRunnerMustNotPlanProvider
+	decision CrossPresentationDecision
+	err      error
+	calls    int
+}
+
+func (provider *crossPresentationRunnerProvider) DecideCrossPresentation(_ context.Context, _ string, _ CrossPresentationPlan) (CrossPresentationDecision, error) {
+	provider.calls++
+	return provider.decision, provider.err
 }
 
 func TestCrossRunnerBuildsApplicationPlanForAdjacentFamilyRanking(t *testing.T) {
@@ -108,6 +135,95 @@ func TestCrossRunnerBuildsApplicationPlanForAdjacentFamilyRanking(t *testing.T) 
 	}
 	if !curves["job_family:backend"].Condition.IncludeSecondary || !curves["job_family:frontend"].Condition.IncludeSecondary {
 		t.Fatalf("ranked family curves did not keep main/secondary setting: %#v", draft.Curves)
+	}
+}
+
+func TestCrossRunnerDeliversVerifiedGroupingWhenSiblingGroupingFails(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &partialCrossBatchReader{}
+	provider := &crossRunnerMustNotPlanProvider{}
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []StreamEvent
+	if err := runner.Run(context.Background(), "后端岗位主要用了哪些技术和哪些项目？", func(event StreamEvent) error {
+		events = append(events, event)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var reply string
+	for _, event := range events {
+		if event.Type == StreamEventAssistant {
+			reply += event.Delta
+		}
+	}
+	if !strings.Contains(reply, "技术关键词排名") || !strings.Contains(reply, "项目分组本次无法计算") || strings.Contains(reply, "项目排名：") {
+		t.Fatalf("partial grouping delivery = %q", reply)
+	}
+	if len(events) == 0 || events[len(events)-1].Type != StreamEventDone || events[len(events)-1].Status != StreamPartial {
+		t.Fatalf("partial grouping terminal event = %#v", events)
+	}
+}
+
+func TestCrossRunnerUsesPresentationAllocationAndFallsBackWhenItIsInvalid(t *testing.T) {
+	for name, decision := range map[string]CrossPresentationDecision{
+		"valid": {
+			ContractVersion: CrossPresentationContractVersionV1,
+			Allocations: []CrossPresentationAllocation{
+				{SourceID: "direct-conditions", Count: 1}, {SourceID: "ranking-technology", Count: 5}, {SourceID: "ranking-project", Count: 2},
+			},
+			Rationale: "优先保留明确范围，并平衡两个明确分组。",
+		},
+		"invalid": {
+			ContractVersion: CrossPresentationContractVersionV1,
+			Allocations:     []CrossPresentationAllocation{{SourceID: "unknown", Count: 8}},
+			Rationale:       "无效来源。",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			snapshot := crossPresentationSnapshot()
+			reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{
+				{Total: 20, Groups: []jdserving.CrossStatisticsGroup{{Value: "go", Label: "Go", Count: 9}, {Value: "python", Label: "Python", Count: 8}, {Value: "java", Label: "Java", Count: 7}, {Value: "unity", Label: "Unity", Count: 6}, {Value: "unreal", Label: "Unreal", Count: 5}}},
+				{Total: 20, Groups: []jdserving.CrossStatisticsGroup{{Value: "alpha", Label: "Alpha", Count: 9}, {Value: "beta", Label: "Beta", Count: 8}, {Value: "gamma", Label: "Gamma", Count: 7}, {Value: "delta", Label: "Delta", Count: 6}, {Value: "epsilon", Label: "Epsilon", Count: 5}}},
+			}}
+			provider := &crossPresentationRunnerProvider{decision: decision}
+			runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var draft *Draft
+			if err := runner.Run(context.Background(), "后端岗位主要用了哪些技术和哪些项目？", func(event StreamEvent) error {
+				if event.Type == StreamEventDraft {
+					draft = event.Draft
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if provider.calls != 1 || draft == nil || len(draft.Curves) != MaxCurves {
+				t.Fatalf("presentation calls=%d draft=%#v", provider.calls, draft)
+			}
+			curves := map[string]bool{}
+			for _, curve := range draft.Curves {
+				curves[string(curve.Condition.Dimension)+":"+curve.Condition.Value] = true
+			}
+			if !curves["job_family:backend"] || !curves["technology:go"] || !curves["project:alpha"] {
+				t.Fatalf("allocation dropped verified direct/group curves: %#v", draft.Curves)
+			}
+			for _, forbidden := range []string{"qwen", "schema", "ai-trend", "模型", "合约", "内部错误"} {
+				if strings.Contains(strings.ToLower(draft.Explanation), forbidden) {
+					t.Fatalf("draft explanation leaked internal allocation detail: %q", draft.Explanation)
+				}
+			}
+			if name == "valid" && !strings.Contains(draft.Explanation, "平衡两个明确分组") {
+				t.Fatalf("valid allocation rationale was not presented: %q", draft.Explanation)
+			}
+			if name == "invalid" && !strings.Contains(draft.Explanation, "图表容量有限") {
+				t.Fatalf("deterministic capacity rationale was not presented: %q", draft.Explanation)
+			}
+		})
 	}
 }
 
@@ -192,7 +308,7 @@ func TestCrossRunnerRetainsCategoryExclusionsInIndependentCurves(t *testing.T) {
 	}
 }
 
-func TestCrossRunnerStatisticsFailureBlocksDraft(t *testing.T) {
+func TestCrossRunnerStatisticsFailureKeepsIndependentlyVerifiedDraft(t *testing.T) {
 	snapshot := crossTestSnapshot()
 	reader := &fakeCrossBatchReader{err: errors.New("synthetic database failure")}
 	provider := &crossRunnerMustNotPlanProvider{}
@@ -208,20 +324,21 @@ func TestCrossRunnerStatisticsFailureBlocksDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reply string
+	var draft *Draft
 	for _, event := range events {
 		if event.Type == StreamEventDraft {
-			t.Fatalf("statistics failure must block draft: %#v", event.Draft)
+			draft = event.Draft
 		}
 		if event.Type == StreamEventAssistant {
 			reply += event.Delta
 		}
 	}
-	if provider.calls != 0 || !strings.Contains(reply, "本次未能生成符合范围的曲线草稿") || !strings.Contains(reply, "无法计算") || strings.Contains(reply, "0 个岗位") || events[len(events)-1].Status != StreamPartial {
-		t.Fatalf("statistics failure delivery is unsafe: model=%d reply=%q events=%#v", provider.calls, reply, events)
+	if provider.calls != 0 || draft == nil || draft.Status != DraftPartial || len(draft.Curves) != 2 || !strings.Contains(reply, "无法计算") || strings.Contains(reply, "0 个岗位") || events[len(events)-1].Status != StreamPartial {
+		t.Fatalf("statistics failure delivery is unsafe: model=%d draft=%#v reply=%q events=%#v", provider.calls, draft, reply, events)
 	}
 }
 
-func TestCrossRunnerEmptyVerifiedGroupBlocksRankedFamilyDraft(t *testing.T) {
+func TestCrossRunnerEmptyVerifiedGroupKeepsDirectPartialDraft(t *testing.T) {
 	snapshot := crossTestSnapshot()
 	reader := &fakeCrossBatchReader{results: []jdserving.CrossStatisticsResult{{Total: 9}, {Total: 9}}}
 	provider := &crossRunnerMustNotPlanProvider{}
@@ -238,16 +355,23 @@ func TestCrossRunnerEmptyVerifiedGroupBlocksRankedFamilyDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reply string
+	var draft *Draft
 	for _, event := range events {
 		if event.Type == StreamEventDraft {
-			t.Fatalf("empty group result must not produce ranked-family draft: %#v", event.Draft)
+			draft = event.Draft
 		}
 		if event.Type == StreamEventAssistant {
 			reply += event.Delta
 		}
 	}
-	if !strings.Contains(reply, "9 个岗位") || !strings.Contains(reply, "本次未能生成符合范围的曲线草稿") || provider.calls != 0 || events[len(events)-1].Status != StreamPartial {
-		t.Fatalf("empty group delivery = reply %q, model=%d, events=%#v", reply, provider.calls, events)
+	curves := map[string]bool{}
+	if draft != nil {
+		for _, curve := range draft.Curves {
+			curves[string(curve.Condition.Dimension)+":"+curve.Condition.Value] = true
+		}
+	}
+	if !strings.Contains(reply, "9 个岗位") || !strings.Contains(reply, "岗位族分组本次无法计算") || provider.calls != 0 || draft == nil || draft.Status != DraftPartial || !curves["location:上海"] || !curves["technology:java"] || curves["job_family:backend"] || events[len(events)-1].Status != StreamPartial {
+		t.Fatalf("empty group delivery = reply %q draft=%#v model=%d events=%#v", reply, draft, provider.calls, events)
 	}
 }
 
@@ -260,11 +384,60 @@ func TestCrossRunnerExplainsUnsupportedCrossDimensionUnion(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reply string
-	if err := runner.Run(context.Background(), "上海岗位或 Java 岗位有多少", func(event StreamEvent) error { reply += event.Delta; return nil }); err != nil {
+	var draft *Draft
+	var terminal StreamEvent
+	if err := runner.Run(context.Background(), "后端岗位或上海岗位主要用了哪些技术", func(event StreamEvent) error {
+		reply += event.Delta
+		if event.Type == StreamEventDraft {
+			draft = event.Draft
+		}
+		if event.Type == StreamEventDone {
+			terminal = event
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reply, "跨维度并集统计本期暂不支持") || len(reader.queries) != 0 || provider.calls != 0 || strings.Contains(reply, "0 个岗位") {
-		t.Fatalf("cross-dimension union was misrepresented: reply=%q queries=%#v", reply, reader.queries)
+	curves := map[string]bool{}
+	if draft != nil {
+		for _, curve := range draft.Curves {
+			curves[string(curve.Condition.Dimension)+":"+curve.Condition.Value] = true
+		}
+	}
+	if !strings.Contains(reply, "跨维度并集统计本期暂不支持") || len(reader.queries) != 0 || provider.calls != 0 || strings.Contains(reply, "技术关键词排名") || strings.Contains(reply, "0 个岗位") || draft == nil || draft.Status != DraftPartial || !curves["job_family:backend"] || !curves["location:上海"] || terminal.Status != StreamPartial {
+		t.Fatalf("cross-dimension union was misrepresented: draft=%#v terminal=%#v reply=%q queries=%#v", draft, terminal, reply, reader.queries)
+	}
+}
+
+func TestCrossRunnerRecordsRedactedUnionDeliverySummary(t *testing.T) {
+	snapshot := crossTestSnapshot()
+	reader := &fakeCrossBatchReader{}
+	provider := &crossRunnerMustNotPlanProvider{}
+	runner, err := NewTrendRunner(provider, crossRunnerOptions{options: snapshot.options, reader: reader}, crossRunnerSummary{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := &debugEventCollector{}
+	runner.Debug = collector
+	var stats TrendRunStats
+	runner.StatsSink = func(value TrendRunStats) { stats = value }
+	if err := runner.Run(context.Background(), "后端岗位或上海岗位主要用了哪些技术", func(StreamEvent) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	var delivery *DebugDeliverySummary
+	for _, event := range collector.events {
+		if event.Type == DebugEventDelivery {
+			delivery = event.Delivery
+		}
+	}
+	if delivery == nil || delivery.FinalStatus != StreamPartial || delivery.Limitation != CrossFallbackUnsupportedUnion || delivery.CrossStatisticsExecuted || len(delivery.StatisticsGroupings) != 0 {
+		t.Fatalf("delivery=%#v", delivery)
+	}
+	if len(delivery.DraftCurves) != 2 || delivery.DraftCurves[0].Source != PresentationSourceDirect || delivery.DraftCurves[1].Source != PresentationSourceDirect {
+		t.Fatalf("draft curve summary=%#v", delivery.DraftCurves)
+	}
+	if stats.Delivery == nil || stats.Delivery.FinalStatus != StreamPartial || stats.Delivery.Limitation != CrossFallbackUnsupportedUnion {
+		t.Fatalf("stats delivery=%#v", stats.Delivery)
 	}
 }
 
