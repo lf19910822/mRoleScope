@@ -82,7 +82,7 @@ Prompt、JD、请求头或凭据。
 | B-06 | 后端岗位或上海岗位主要用了哪些技术？ | 无终态；通过（未接地）；Scope 接地失败 `invalid_value`；r 523ms，s 1739ms；Tok 641/208；¥0.000295 | `ai_cross/not_needed`；失败（不安全 Scope 被接受）；Scope 已接地；r 771ms，s 2914ms；Tok 651/136；¥0.000793 |
 
 `ordinary` / `cross` / `boundary` 的标准答案、字段含义及正确解题步骤以同目录的
-[`Flash查询形状准入Benchmark-v2.md`](Flash查询形状准入Benchmark-v2.md) 为准。
+[`Flash查询形状准入Benchmark-v2.md`](../benchmarks/v2_20261202/Flash查询形状准入Benchmark-v2.md) 为准。
 
 ## 准入门与对比
 

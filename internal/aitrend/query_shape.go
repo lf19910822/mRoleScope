@@ -629,7 +629,7 @@ func validateQueryShapeRanking(subQuery QueryShapeSubQuery, clause string) error
 // already produce a complete, executable application plan.
 func highConfidenceApplicationCrossPlan(query string, snapshot *ServingSnapshot) (crossScopeEvidence, applicationCrossPlan, bool) {
 	scope := buildCrossScopeEvidence(query, snapshot)
-	if !requiresCrossStatistics(scope) {
+	if !hasHighConfidenceCrossFallbackScope(scope) {
 		return scope, applicationCrossPlan{}, false
 	}
 	plan, err := buildApplicationCrossPlan(scope)

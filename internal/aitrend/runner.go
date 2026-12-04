@@ -389,6 +389,7 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 		if tools.Cross != nil {
 			crossRun = newCrossStatisticsSession(query, tools.Snapshot)
 			candidateScope, _, highConfidence := highConfidenceApplicationCrossPlan(query, tools.Snapshot)
+			provenOrdinary := isProvenOrdinaryTrendScope(candidateScope)
 			applyAICross := func() error {
 				proposal, err := decideCrossScope()
 				if err != nil {
@@ -412,7 +413,14 @@ func (runner *TrendRunner) Run(ctx context.Context, query string, emit func(Stre
 					queryShapeRoute = QueryShapeRouteAICross
 				}
 			}
-			if !crossRequired && highConfidence && firstRequestedCross {
+			if !crossRequired && firstRequestedCross && routeErr != nil && provenOrdinary {
+				// A model can misroute a confirmed same-dimension comparison as
+				// cross. Its invalid scope cannot become a cross fallback, but the
+				// formal evidence proves it is safe to continue ordinary planning.
+				routeErr = nil
+				queryShapeRoute = QueryShapeRouteOrdinary
+				queryShapeCorrectionStatus = QueryShapeCorrectionNotNeeded
+			} else if !crossRequired && highConfidence && firstRequestedCross {
 				// The model already selected cross. A malformed semantic scope does
 				// not justify another model loop: the complete formal application
 				// scope is the only safe fallback.

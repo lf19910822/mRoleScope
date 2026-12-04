@@ -88,6 +88,63 @@ func requiresCrossStatistics(scope crossScopeEvidence) bool {
 	return false
 }
 
+// hasHighConfidenceCrossFallbackScope is deliberately narrower than
+// requiresCrossStatistics. The latter also supports application-owned current
+// counts such as a confirmed multi-condition request. Fallback after an AI
+// route disagreement, however, needs an explicit filter-to-different-grouping
+// relationship so that a same-dimension comparison cannot be converted into a
+// cross-statistics request.
+func hasHighConfidenceCrossFallbackScope(scope crossScopeEvidence) bool {
+	foundStatistics := false
+	for _, clause := range scope.clauses {
+		if !clause.statistics {
+			continue
+		}
+		foundStatistics = true
+		if clause.uncertain || clause.groupBy == "" {
+			return false
+		}
+		hasDifferentPositiveFilter := false
+		for _, mention := range clause.mentions {
+			if !mention.excluded && mention.dimension != clause.groupBy {
+				hasDifferentPositiveFilter = true
+				break
+			}
+		}
+		if !hasDifferentPositiveFilter {
+			return false
+		}
+	}
+	return foundStatistics
+}
+
+// isProvenOrdinaryTrendScope identifies the narrow case in which all
+// user-confirmed positive values describe one observed dimension and the user
+// supplied no grouping role. It is used only to recover from an invalid model
+// cross proposal; unresolved or cross-dimensional requests remain constrained.
+func isProvenOrdinaryTrendScope(scope crossScopeEvidence) bool {
+	foundStatistics := false
+	for _, clause := range scope.clauses {
+		if !clause.statistics {
+			continue
+		}
+		foundStatistics = true
+		if clause.uncertain || clause.groupBy != "" {
+			return false
+		}
+		positiveDimensions := make(map[Dimension]struct{})
+		for _, mention := range clause.mentions {
+			if !mention.excluded {
+				positiveDimensions[mention.dimension] = struct{}{}
+			}
+		}
+		if len(positiveDimensions) != 1 {
+			return false
+		}
+	}
+	return foundStatistics
+}
+
 func buildCrossScopeEvidence(query string, snapshot *ServingSnapshot, selections ...crossScopeSelection) crossScopeEvidence {
 	if snapshot == nil {
 		return crossScopeEvidence{clauses: []crossScopeClause{{uncertain: true}}}

@@ -69,7 +69,7 @@ func schemaHasRequiredField(fields []any, wanted string) bool {
 func AgentContextV1() string { return agentContextV1 }
 
 func IntentPromptV1() string {
-	return agentContextV1 + "\n\n" + strings.TrimSpace(intentPlanningPromptV1)
+	return agentContextV1 + "\n\n" + composeDimensionSemantics(strings.TrimSpace(intentPlanningPromptV1))
 }
 
 func MetricFromPhrase(phrase string) (Metric, bool) {

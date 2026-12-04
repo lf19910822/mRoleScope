@@ -235,7 +235,7 @@ func (service ServingToolService) rankTrendValues(ctx context.Context, params js
 	if err := decodeToolParams(params, &request); err != nil {
 		return nil, err
 	}
-	if request.Dimension != DimensionTechnology && request.Dimension != DimensionProject && request.Dimension != DimensionJobFamily && request.Dimension != DimensionLocation {
+	if !isSupportedTrendDimension(request.Dimension) {
 		return nil, contractError(ErrorInvalidEnum, "dimension", "unsupported ranking dimension")
 	}
 	if request.Range == "" {
