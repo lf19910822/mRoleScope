@@ -34,7 +34,7 @@
 
 - [x] 6.1 运行 `gofmt`、`go test ./...`、`make test`、`go build ./cmd/api`、`make deploy-config-check` 和 `git diff --check`，并如实记录任何因缺少本地测试数据库而跳过的集成测试。
 - [x] 6.2 运行 `openspec validate add-cross-presentation-fallback --strict`，核对 proposal、design、三份 capability spec 与任务清单一致。
-- [ ] 6.3 在隔离 test API 部署后启用受控 DEBUG，真实验证 B-05 多分组、B-06 独立曲线降级、未知条件和展示分配失败后备；确认 Langfuse 上传完成、正式服务未变更，随后关闭 DEBUG 并记录脱敏结果。
+- [x] 6.3 在隔离 test API 部署后启用受控 DEBUG，真实验证 B-05 多分组、B-06 独立曲线降级、未知条件和展示分配失败后备；确认 Langfuse 上传完成、正式服务未变更，随后关闭 DEBUG 并记录脱敏结果。
 
 ## Workflow follow-up
 
