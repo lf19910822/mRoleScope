@@ -22,6 +22,11 @@ internal validator rejects.
   `Docs/开发指导/AI评测/benchmarks/v2_20261202`, including a captured formal
   snapshot, expected semantic contracts, safe outcomes, and one-run admission
   criteria.
+- Adopt the reviewed `trend.cross-scope` dimension-semantics clarification
+  from `AI趋势智能体提示词-v2.md` as the fixed prompt baseline for both the
+  Flash candidate and Plus comparison. It clarifies the four existing
+  dimensions without adding formal values, execution fields, or new model
+  authority.
 
 ## Capabilities
 

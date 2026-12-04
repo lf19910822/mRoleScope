@@ -160,6 +160,24 @@ as live Serving data changes.
 - Store live API responses in the document. Rejected: responses are mutable
   and can include content outside the formal-value snapshot boundary.
 
+### 4. Freeze the reviewed query-shape prompt baseline before comparison
+
+The reviewed `trend.cross-scope` block in
+`Docs/开发指导/AI评测/提示词库/AI趋势智能体提示词-v2.md` becomes the baseline
+system prompt before the isolated Flash gate is run. The runtime constant must
+match that reviewed block exactly, as verified by the existing prompt-document
+parity test.
+
+The added text defines `technology`, `project`, `job_family`, and `location`
+as semantic dimensions. It forbids guessing formal values, aliases, or
+unstated conditions, and says a cross request needs a filter role plus a
+different grouping dimension. It does not grant the model access to the
+formal snapshot, execution policy, SQL, or repository paths.
+
+Both the Flash candidate and Plus baseline use this same API revision and
+prompt revision. This makes the gate a model comparison under one reviewed
+prompt baseline rather than a combined model-and-prompt experiment.
+
 ## Risks / Trade-offs
 
 - [Role bindings differ across test and formal environments] → The selected

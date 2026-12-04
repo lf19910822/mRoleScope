@@ -6,6 +6,26 @@
 
 ## ADDED Requirements
 
+### Requirement: Flash evaluation uses one reviewed query-shape prompt baseline
+
+Before an isolated Flash comparison, the runtime `trend.cross-scope` system
+prompt SHALL exactly match the reviewed corresponding block in
+`AI趋势智能体提示词-v2.md`. The baseline SHALL explain the existing
+technology, project, job-family, and location semantic dimensions, forbid
+guessing formal values or unstated conditions, and require different filter
+and grouping dimensions for cross statistics. It MUST NOT add formal values,
+execution fields, repository-path access, or authority outside the existing
+schema and server validation.
+
+Both Flash and Plus SHALL run against the same immutable API revision and this
+same prompt baseline for a comparison result to be valid.
+
+#### Scenario: Reviewer applies an approved clarification before the gate
+- **WHEN** the reviewed v2 cross-scope block adds dimension semantics before a
+  Flash admission run
+- **THEN** the runtime prompt-document parity check passes and both candidate
+  and baseline use that unchanged text
+
 ### Requirement: Benchmark cases cover normal, cross, and safe-boundary routing
 
 The benchmark SHALL contain exactly 30 developer-reviewable cases: twelve

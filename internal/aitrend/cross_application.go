@@ -290,6 +290,8 @@ func buildApplicationCrossChartPlan(scope crossScopeEvidence) applicationCrossCh
 			result.groupRequested = true
 			if limit, ok := crossRequestedRankingLimit(clause.text); ok {
 				result.rankingLimit = limit
+			} else if isExplicitSingleRankingQuery(clause.text) {
+				result.rankingLimit = 1
 			}
 			break
 		}

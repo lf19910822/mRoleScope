@@ -94,3 +94,97 @@ func TestApplyCrossScopeProposalSynthesizesApplicationExecutionPolicy(t *testing
 		t.Fatalf("application did not synthesize curve policy: %#v", plan.chart)
 	}
 }
+
+func TestApplyCrossScopeProposalDerivesRankingPolicyFromVerifiedWording(t *testing.T) {
+	for _, testCase := range []struct {
+		name                  string
+		query                 string
+		wantStatisticsLimit   *int
+		wantChartRankingLimit int
+	}{
+		{name: "numbered", query: "后台岗位技术排名前3有哪些？", wantStatisticsLimit: queryRouteIntPointer(3), wantChartRankingLimit: 3},
+		{name: "single result", query: "后台岗位技术排名第一名是谁？", wantStatisticsLimit: queryRouteIntPointer(1), wantChartRankingLimit: 1},
+		{name: "default", query: "后台岗位技术排名有哪些？", wantChartRankingLimit: DefaultRankingLimit},
+		{name: "all", query: "后台岗位技术排名全部有哪些？", wantStatisticsLimit: queryRouteIntPointer(0), wantChartRankingLimit: DefaultRankingLimit},
+		{name: "every", query: "后台岗位技术排名所有有哪些？", wantStatisticsLimit: queryRouteIntPointer(0), wantChartRankingLimit: DefaultRankingLimit},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			proposal, err := DecodeCrossScopeProposal([]byte(`{
+				"contract_version":"ai-trend-cross-scope-v1",
+				"sub_queries":[{
+					"filters":[{"dimension":"job_family","user_term":"后台","role":"include"}],
+					"group_by":{"dimension":"technology","user_term":"技术排名"}
+				}]
+			}`), testCase.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope, err := ApplyCrossScopeProposal(proposal, testCase.query, crossTestSnapshot())
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := buildApplicationCrossPlan(scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.statistics.SubQueries) != 1 {
+				t.Fatalf("statistics = %#v", plan.statistics)
+			}
+			if got := plan.statistics.SubQueries[0].RankingLimit; !sameQueryRouteOptionalInt(got, testCase.wantStatisticsLimit) {
+				t.Fatalf("statistics ranking limit = %v, want %v", queryRouteOptionalIntValue(got), queryRouteOptionalIntValue(testCase.wantStatisticsLimit))
+			}
+			if !plan.chart.groupRequested || plan.chart.groupBy != DimensionTechnology || plan.chart.rankingLimit != testCase.wantChartRankingLimit {
+				t.Fatalf("chart policy = %#v", plan.chart)
+			}
+		})
+	}
+}
+
+func TestApplyCrossScopeProposalRejectsMissingOrBroadenedFormalConditions(t *testing.T) {
+	query := "后端岗位排除 Java 后哪些技术最多？"
+	for name, raw := range map[string]string{
+		"missing exclusion": `{
+			"contract_version":"ai-trend-cross-scope-v1",
+			"sub_queries":[{
+				"filters":[{"dimension":"job_family","user_term":"后端","role":"include"}],
+				"group_by":{"dimension":"technology","user_term":"哪些技术"}
+			}]
+		}`,
+		"broadened exclusion": `{
+			"contract_version":"ai-trend-cross-scope-v1",
+			"sub_queries":[{
+				"filters":[
+					{"dimension":"job_family","user_term":"后端","role":"include"},
+					{"dimension":"technology","user_term":"Java","role":"include"}
+				],
+				"group_by":{"dimension":"technology","user_term":"哪些技术"}
+			}]
+		}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			proposal, err := DecodeCrossScopeProposal([]byte(raw), query)
+			if err == nil {
+				_, err = ApplyCrossScopeProposal(proposal, query, crossTestSnapshot())
+			}
+			if err == nil {
+				t.Fatal("missing or broadened formal condition was accepted")
+			}
+		})
+	}
+}
+
+func queryRouteIntPointer(value int) *int { return &value }
+
+func sameQueryRouteOptionalInt(actual, expected *int) bool {
+	if actual == nil || expected == nil {
+		return actual == expected
+	}
+	return *actual == *expected
+}
+
+func queryRouteOptionalIntValue(value *int) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
